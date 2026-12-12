@@ -383,9 +383,13 @@ const BudgetModule = (function() {
         const select = document.getElementById('budget-category');
         if (!select) return;
         if (typeof categories !== 'undefined') {
+            const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? ''));
             select.innerHTML = categories
-                .filter(cat => cat !== 'Sem Categoria') 
-                .map(cat => `<option value="${cat}">${cat}</option>`).join('');
+                .filter(cat => cat !== 'Sem Categoria' && cat !== 'A revisar')
+                .map(cat => {
+                    const safeCat = esc(cat);
+                    return `<option value="${safeCat}">${safeCat}</option>`;
+                }).join('');
         }
     }
 

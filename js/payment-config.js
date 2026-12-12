@@ -5,7 +5,18 @@
  * via window.PAYMENT_CONFIG e window.PAYMENT_CYCLE de qualquer script.
  */
 
+// Utilitário global de segurança contra XSS para qualquer conteúdo dinâmico em innerHTML
+window.escapeHtml = function (str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+};
+
 window.DEFAULT_PAYMENT_METHOD = 'cartao2';
+window.DEFAULT_CARD_CUTOFF_DAY = 15;
 
 // Ciclo otimizado: CEF -> Passaí (apenas 1 clique de distância) -> Débito -> Sem método
 window.PAYMENT_CYCLE = ['cartao2', 'cartao1', 'debito', ''];
@@ -45,6 +56,7 @@ window.PAYMENT_CONFIG = {
         clsExtract: 'chip-cartao1',
         color: '#059669', // Verde (você pode alterar para a cor da marca se desejar)
         defaultDueDay: 24, // Vencimento fixo Passaí
+        defaultCutoffDay: 15, // Dia padrão de virada da fatura Passaí
         svg: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="1" y="4" width="22" height="16" rx="2"></rect>
                 <line x1="1" y1="10" x2="23" y2="10"></line>
@@ -59,10 +71,55 @@ window.PAYMENT_CONFIG = {
         clsExtract: 'chip-cartao2',
         color: '#7C3AED', // Roxo (você pode alterar para o azul da Caixa, ex: '#005CA9')
         defaultDueDay: 25, // Vencimento fixo CEF
+        defaultCutoffDay: 15, // Dia padrão de virada da fatura CEF
         svg: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="1" y="4" width="22" height="16" rx="2"></rect>
                 <line x1="1" y1="10" x2="23" y2="10"></line>
                 <line x1="6" y1="15" x2="12" y2="15"></line>
               </svg>`
     }
+};
+
+/**
+ * Fonte Única de Verdade para conversão de Data Real da Compra -> Data da Fatura.
+ * Usa aritmética inteira pura (imune a fuso horário e estouro de meses curtos).
+ *
+ * @param {string} rawIsoDate - Data da compra no formato AAAA-MM-DD
+ * @param {string} paymentMethod - 'cartao2' | 'cartao1' | 'debito' | ''
+ * @param {string} tipo - 'despesa' | 'receita'
+ * @param {object} [options] - { applyInvoiceRule: boolean, cutoffDay: number, cutoffInclusive: boolean }
+ */
+window.calculateInvoiceDate = function (rawIsoDate, paymentMethod, tipo = 'despesa', options = {}) {
+    if (typeof rawIsoDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawIsoDate)) {
+        return rawIsoDate;
+    }
+
+    const {
+        applyInvoiceRule = true,
+        cutoffDay = window.DEFAULT_CARD_CUTOFF_DAY,
+        cutoffInclusive = true // true: dia >= 15 vira mês; false: dia > 15 vira mês
+    } = options;
+
+    // Receitas e lançamentos sem conversão preservam a data real
+    if (!applyInvoiceRule || tipo === 'receita') return rawIsoDate;
+
+    const config = window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[paymentMethod];
+    if (!config || !config.defaultDueDay) return rawIsoDate;
+
+    const [y, m, d] = rawIsoDate.split('-').map(Number);
+    const effectiveCutoff = cutoffDay || config.defaultCutoffDay || window.DEFAULT_CARD_CUTOFF_DAY;
+
+    let targetYear = y;
+    let targetMonth = m;
+    const turnsMonth = cutoffInclusive ? (d >= effectiveCutoff) : (d > effectiveCutoff);
+
+    if (turnsMonth) {
+        targetMonth += 1;
+        if (targetMonth > 12) {
+            targetMonth = 1;
+            targetYear += 1;
+        }
+    }
+
+    return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(config.defaultDueDay).padStart(2, '0')}`;
 };

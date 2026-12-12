@@ -118,6 +118,9 @@ const FirebaseModule = (function() {
         }
     }
 
+    const BATCH_CHUNK_LIMIT = 450; // Margem de segurança abaixo do limite de 500 do Firestore
+    const SERVER_ACK_TIMEOUT_MS = 8000;
+
     async function syncData(collectionName, dataObj) {
         if (!auth.currentUser) {
             console.warn(`Usuário não autenticado. ${collectionName} salvo apenas localmente.`);
@@ -128,6 +131,107 @@ const FirebaseModule = (function() {
             console.log(`${collectionName} sincronizado com a nuvem.`);
         } catch (error) {
             console.error(`Erro ao sincronizar ${collectionName}:`, error);
+        }
+    }
+
+    /**
+     * Verifica existência apenas dos IDs candidatos (custo O(M) em vez de O(N)).
+     * Retorna Set com os IDs já presentes no Firestore (ou no cache local se offline).
+     */
+    async function checkDocsExist(collectionName, docIds) {
+        const existingIds = new Set();
+        if (!auth.currentUser || !Array.isArray(docIds) || docIds.length === 0) {
+            return existingIds;
+        }
+
+        const colRef = db.collection('users').doc(auth.currentUser.uid).collection(collectionName);
+        const uniqueIds = [...new Set(docIds.filter(id => typeof id === 'string' && id.trim() && !id.includes('/')))];
+
+        const checks = uniqueIds.map(async (id) => {
+            let timerId;
+            try {
+                const getPromise = navigator.onLine
+                    ? colRef.doc(id).get({ source: 'server' })
+                    : colRef.doc(id).get({ source: 'cache' });
+
+                const timeoutPromise = new Promise((_, reject) => {
+                    timerId = setTimeout(() => reject(new Error('timeout')), 4000);
+                });
+
+                const snap = await Promise.race([getPromise, timeoutPromise]);
+                if (snap && snap.exists) existingIds.add(id);
+            } catch {
+                // Fallback silencioso para cache local caso rede oscile
+                try {
+                    const cachedSnap = await colRef.doc(id).get({ source: 'cache' });
+                    if (cachedSnap && cachedSnap.exists) existingIds.add(id);
+                } catch {
+                    // Não encontrado no cache local
+                }
+            } finally {
+                clearTimeout(timerId);
+            }
+        });
+
+        await Promise.all(checks);
+        return existingIds;
+    }
+
+    /**
+     * Grava um lote de documentos usando WriteBatch particionado.
+     * - Repassa erros reais (ex.: permission-denied, unauthenticated).
+     * - Com enablePersistence ativo, não trava indefinidamente se offline.
+     * @returns {Promise<{ status: 'synced' | 'pending_offline', count: number }>}
+     */
+    async function syncBatch(collectionName, items) {
+        if (!auth.currentUser) {
+            throw new Error('Usuário não autenticado. Faça login antes de gravar no Firebase.');
+        }
+        if (!Array.isArray(items) || items.length === 0) {
+            return { status: 'synced', count: 0 };
+        }
+
+        const colRef = db.collection('users').doc(auth.currentUser.uid).collection(collectionName);
+        const commitPromises = [];
+
+        for (let i = 0; i < items.length; i += BATCH_CHUNK_LIMIT) {
+            const chunk = items.slice(i, i + BATCH_CHUNK_LIMIT);
+            const batch = db.batch();
+            chunk.forEach((dataObj) => {
+                batch.set(colRef.doc(dataObj.id), dataObj);
+            });
+            commitPromises.push(batch.commit());
+        }
+
+        const allCommits = Promise.all(commitPromises);
+
+        // Se explicitamente offline, o SDK já persistiu no IndexedDB local; não travar aguardando servidor
+        if (!navigator.onLine) {
+            allCommits.catch(err => console.error('[Firebase] Erro ao sincronizar lote offline:', err));
+            return { status: 'pending_offline', count: items.length };
+        }
+
+        // Online: aguarda confirmação do servidor com timeout de segurança para redes instáveis
+        let timerId;
+        const timeoutSymbol = Symbol('timeout');
+        const timeoutPromise = new Promise((resolve) => {
+            timerId = setTimeout(() => resolve(timeoutSymbol), SERVER_ACK_TIMEOUT_MS);
+        });
+
+        try {
+            const result = await Promise.race([
+                allCommits.then(() => 'synced'),
+                timeoutPromise
+            ]);
+
+            if (result === timeoutSymbol) {
+                allCommits.catch(err => console.error('[Firebase] Erro pós-timeout ao sincronizar lote:', err));
+                return { status: 'pending_offline', count: items.length };
+            }
+
+            return { status: 'synced', count: items.length };
+        } finally {
+            clearTimeout(timerId);
         }
     }
 
@@ -237,7 +341,10 @@ const FirebaseModule = (function() {
                 }
             }
 
-            // E) Atualizar a Interface
+            // E) Invalidar cache e atualizar a Interface
+            if (typeof window.invalidateExpenseCache === 'function') {
+                window.invalidateExpenseCache();
+            }
             if (typeof updateCategorySelect === 'function') updateCategorySelect();
             if (typeof BudgetModule !== 'undefined') BudgetModule.updateCategoryOptions();
             if (typeof updateAllViews === 'function') updateAllViews();
@@ -248,7 +355,7 @@ const FirebaseModule = (function() {
         }
     }
 
-    return { init, syncData, deleteData, fetchUserData };
+    return { init, syncData, syncBatch, checkDocsExist, deleteData, fetchUserData };
 })();
 
 document.addEventListener('DOMContentLoaded', () => FirebaseModule.init());

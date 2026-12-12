@@ -7,36 +7,43 @@
 const CategoryManager = (function () {
 
     const STORAGE_KEY = 'fin_categories';
-    const PROTECTED   = ['Sem Categoria'];
+    const PROTECTED   = ['Sem Categoria', 'A revisar'];
 
     // ----------------------------------------------------------
     // 1. LEITURA E ESCRITA (Fonte da Verdade)
     // ----------------------------------------------------------
 
+    function _ensureProtected(list) {
+        const set = new Set(list);
+        PROTECTED.forEach(p => set.add(p));
+        return Array.from(set);
+    }
+
     function _load() {
         try {
             const raw    = localStorage.getItem(STORAGE_KEY);
             const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : _getDefaults();
+            return Array.isArray(parsed) ? _ensureProtected(parsed) : _getDefaults();
         } catch {
             return _getDefaults();
         }
     }
 
     function _getDefaults() {
-        return ['Alimentação', 'Moradia', 'Transporte', 'Salário', 'Lazer', 'Sem Categoria'];
+        return ['Alimentação', 'Moradia', 'Transporte', 'Salário', 'Lazer', 'A revisar', 'Sem Categoria'];
     }
 
     function _persist(newList) {
-        // Garante que a categoria protegida sempre existe
-        if (!newList.includes('Sem Categoria')) {
-            newList.push('Sem Categoria');
-        }
+        // Garante que as categorias protegidas sempre existem
+        newList = _ensureProtected(newList);
 
-        // Ordena alfabeticamente, mantendo 'Sem Categoria' sempre no fim
+        // Ordena alfabeticamente, mantendo 'A revisar' e 'Sem Categoria' sempre no fim
         newList.sort((a, b) => {
+            if (a === b) return 0;
             if (a === 'Sem Categoria') return 1;
             if (b === 'Sem Categoria') return -1;
+            if (a === 'A revisar') return 1;
+            if (b === 'A revisar') return -1;
             return a.localeCompare(b, 'pt-BR');
         });
 
@@ -224,29 +231,32 @@ const CategoryManager = (function () {
             return;
         }
 
+        const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? ''));
+
         ul.innerHTML = categories.map(cat => {
             const isProtected = PROTECTED.includes(cat);
+            const safeCat = esc(cat);
             return `
-                <li data-cat="${cat}">
+                <li data-cat="${safeCat}">
                     <span class="cat-name">
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--text-light)"
                              stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
                             <line x1="7" y1="7" x2="7.01" y2="7"></line>
                         </svg>
-                        ${cat}
+                        ${safeCat}
                         ${isProtected ? '<span class="cat-protected-badge">protegida</span>' : ''}
                     </span>
                     <div class="cat-actions">
                         ${!isProtected ? `
-                        <button onclick="CategoryManager.startEdit('${cat}')" title="Editar categoria e grupo">
+                        <button onclick="CategoryManager.startEdit(this.closest('li').dataset.cat)" title="Editar categoria e grupo">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
                                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
                             </svg>
                         </button>
-                        <button class="btn-delete" onclick="CategoryManager.remove('${cat}')" title="Excluir categoria">
+                        <button class="btn-delete" onclick="CategoryManager.remove(this.closest('li').dataset.cat)" title="Excluir categoria">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--danger)"
                                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <polyline points="3 6 5 6 21 6"></polyline>
@@ -315,6 +325,109 @@ const CategoryManager = (function () {
         _renderList();
     }
 
-    return { init, add, remove, startEdit };
+    // ----------------------------------------------------------
+    // 7. EXPORTAÇÃO DE CATEGORIAS E REGRAS PARA ASSISTENTE (.md)
+    // ----------------------------------------------------------
+
+    function getAllCategoriesMarkdown() {
+        const lines = [];
+        const assigned = new Set();
+
+        lines.push('> **IMPORTANTE:** No campo `"categoria"` do JSON, use SEMPRE o nome exato de uma **Subcategoria** listada abaixo (nunca o nome do grupo entre colchetes, a menos que ele também exista como subcategoria).');
+        lines.push('');
+
+        if (typeof CategoryGroups !== 'undefined') {
+            const groups = CategoryGroups.getGroups();
+            groups.forEach(g => {
+                const subs = g.subcategories
+                    .filter(s => categories.includes(s))
+                    .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+                if (subs.length > 0) {
+                    lines.push(`- [Grupo: ${g.name}]`);
+                    subs.forEach(s => {
+                        lines.push(`  - ${s}`);
+                        assigned.add(s);
+                    });
+                }
+            });
+        }
+
+        const ungrouped = categories
+            .filter(c => !assigned.has(c) && !PROTECTED.includes(c))
+            .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
+        if (ungrouped.length > 0) {
+            lines.push('- [Grupo: Outros]');
+            ungrouped.forEach(c => lines.push(`  - ${c}`));
+        }
+
+        lines.push('- [Fallback protegido]');
+        lines.push('  - A revisar');
+        lines.push('  - Sem Categoria');
+        return lines.join('\n');
+    }
+
+    async function copyRulesForAssistant() {
+        const catsBlock = getAllCategoriesMarkdown();
+        const mdText = `# Regras da minha página de orçamento
+
+## 1. Categorias exatas da página (valores aceitos no campo \`categoria\` do JSON)
+
+${catsBlock}
+
+## 2. Tipos de lançamento
+
+- despesa
+- receita
+
+## 3. Apelidos de contas e cartões (valores para o campo \`conta\` do JSON)
+
+- CEF (ou \`Cartão CAIXA\` — crédito, vencimento dia 25)
+- Passaí (crédito, vencimento dia 24)
+- Débito (ou \`Débito CAIXA\` / \`Pix\` — mantém data real)
+
+## 4. Regra de compra parcelada
+
+Resposta: A página lança parcela a parcela (\`Descrição (1/N)\`, \`(2/N)\`...). O Jarvis envia \`valorCentavos\` com o valor TOTAL da compra e \`parcelas\` (inteiro de 2 a 72). A página divide em centavos exatos e projeta as parcelas mês a mês a partir da data da fatura da 1ª parcela.
+
+## 5. Data que vale no lançamento
+
+Resposta: O Jarvis deve exportar sempre a **data real da compra** (\`AAAA-MM-DD\`, vinda do SMS). A página faz a conversão automática para despesas de cartão:
+- **CEF**: vence dia **25**.
+- **Passaí**: vence dia **24**.
+- **Dia de virada padrão**: dia **15** (compras a partir do dia 15 entram na fatura do mês seguinte; compras antes do dia 15 ficam na fatura do mês atual), com controle manual na tela de prévia caso precise ajustar.
+- **Débito e Receitas**: permanecem na data real.
+
+## 6. Status usados
+
+- No JSON exportado: \`aprovado\`.
+- Na página: controle visual de conferência bancária (Conferido / Pendente).
+
+## 7. Regras de descrição e categoria automática
+
+- Categorias não reconhecidas na importação caem em \`A revisar\` (nunca são criadas novas categorias sozinhas).`;
+
+        try {
+            if (!navigator.clipboard || !navigator.clipboard.writeText) {
+                throw new Error('clipboard_unavailable');
+            }
+            await navigator.clipboard.writeText(mdText);
+            if (typeof showToast === 'function') {
+                showToast('Categorias e regras copiadas para a área de transferência!');
+            }
+        } catch {
+            // Fallback seguro multilinha (substitui prompt())
+            const dlg = document.getElementById('copy-fallback-dialog');
+            const ta = document.getElementById('copy-fallback-textarea');
+            if (dlg && ta) {
+                ta.value = mdText;
+                dlg.showModal();
+                ta.select();
+            }
+        }
+        return mdText;
+    }
+
+    return { init, add, remove, startEdit, getAllCategoriesMarkdown, copyRulesForAssistant };
 
 })();

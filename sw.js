@@ -1,19 +1,24 @@
 // === ARQUIVO: sw.js ===
 
-// Versão do cache: Atualizada para v2 para aplicar as novas regras de bypass
-const CACHE_NAME = 'fin-cache-v3';
+const CACHE_NAME = 'fin-cache-v4';
 
-// Lista de arquivos vitais que o navegador vai salvar no celular para funcionar offline
 const ASSETS_TO_CACHE = [
     './',
     './index.html',
     './style.css',
-    './script.js',
-    './budget.js',
-    './extract.js',
-    './firebase-service.js',
-    './changelog.js',
+    './reports.css',
     './site.webmanifest',
+    './js/firebase-service.js',
+    './js/toast-module.js',
+    './js/payment-config.js',
+    './js/category-groups.js',
+    './js/category-manager.js',
+    './js/budget.js',
+    './js/extract.js',
+    './js/reports.js',
+    './js/budget-projector.js',
+    './js/markdown-import.js',
+    './js/script.js',
     './imagens/android-chrome-192x192.png',
     './imagens/android-chrome-512x512.png',
     './imagens/favicon-32x32.png',
@@ -21,54 +26,59 @@ const ASSETS_TO_CACHE = [
     './imagens/favicon.ico'
 ];
 
-// 1. Instalação: Baixa os arquivos e os coloca no cache do dispositivo
 self.addEventListener('install', event => {
-    self.skipWaiting(); // Força o novo Service Worker a assumir o controle imediatamente
+    self.skipWaiting();
     event.waitUntil(
-        caches.open(CACHE_NAME).then(cache => {
-            console.log('[Service Worker] Salvando arquivos estáticos no cache local.');
-            return cache.addAll(ASSETS_TO_CACHE);
-        })
+        caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS_TO_CACHE))
     );
 });
 
-// 2. Ativação: Limpa os caches antigos se a versão (CACHE_NAME) mudar
 self.addEventListener('activate', event => {
     event.waitUntil(
-        caches.keys().then(cacheNames => {
-            return Promise.all(
-                cacheNames.map(cache => {
-                    if (cache !== CACHE_NAME) {
-                        console.log(`[Service Worker] Apagando cache antigo: ${cache}`);
-                        return caches.delete(cache);
-                    }
-                })
-            );
-        }).then(() => {
-            return self.clients.claim(); 
-        })
+        caches.keys().then(cacheNames =>
+            Promise.all(
+                cacheNames.map(cache => (cache !== CACHE_NAME ? caches.delete(cache) : null))
+            )
+        ).then(() => self.clients.claim())
     );
 });
 
-// 3. Interceptação (Fetch): Refatorado para evitar conflito com Firestore
 self.addEventListener('fetch', event => {
-    // Ignora requisições de extensões ou chamadas que não sejam HTTP/HTTPS
-    if (!(event.request.url.indexOf('http') === 0)) return;
+    if (event.request.method !== 'GET') return;
+    if (!event.request.url.startsWith('http')) return;
 
-    // Regra de Exceção: Ignora conexões contínuas do Firebase (Firestore e Auth)
-    // Isso evita o erro de conexão cortada pelo interceptador
-    if (event.request.url.includes('firestore.googleapis.com') || 
+    // Ignora chamadas contínuas do Firebase (Firestore e Auth)
+    if (event.request.url.includes('firestore.googleapis.com') ||
         event.request.url.includes('identitytoolkit.googleapis.com')) {
-        return; 
+        return;
     }
 
+    const isSameOrigin = new URL(event.request.url).origin === self.location.origin;
+    const isCodeAsset = isSameOrigin && (
+        event.request.mode === 'navigate' ||
+        event.request.destination === 'script' ||
+        event.request.destination === 'style' ||
+        event.request.destination === 'document'
+    );
+
+    if (isCodeAsset) {
+        // Network-First para HTML/JS/CSS: garante versão coerente após deploy, com fallback offline
+        event.respondWith(
+            fetch(event.request)
+                .then(networkResponse => {
+                    if (networkResponse && networkResponse.ok) {
+                        const clone = networkResponse.clone();
+                        caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+                    }
+                    return networkResponse;
+                })
+                .catch(() => caches.match(event.request, { ignoreSearch: true }))
+        );
+        return;
+    }
+
+    // Cache-First para imagens, ícones e manifest
     event.respondWith(
-        caches.match(event.request).then(cachedResponse => {
-            // Se o arquivo estiver no cache, retorna ele instantaneamente.
-            // Se não estiver, vai buscar na internet (rede) normalmente.
-            return cachedResponse || fetch(event.request);
-        }).catch(() => {
-            console.log('[Service Worker] Você está offline e o recurso não está em cache.');
-        })
+        caches.match(event.request, { ignoreSearch: true }).then(cached => cached || fetch(event.request))
     );
 });

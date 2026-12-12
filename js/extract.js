@@ -323,10 +323,11 @@ const ExtractModule = (function() {
             const colorClass = searchTotalSum >= 0 ? 'var(--success)' : 'var(--danger)';
             const prefix = searchTotalSum < 0 ? '-' : '';
             
+            const safeQuery = typeof window.escapeHtml === 'function' ? window.escapeHtml(searchQuery) : searchQuery;
             if (reportContainer) {
                 reportContainer.innerHTML = `
                     <div class="search-mini-report">
-                        <span>🔍 <strong>${searchCount}</strong> resultado(s) para "${searchQuery}"</span>
+                        <span>🔍 <strong>${searchCount}</strong> resultado(s) para "${safeQuery}"</span>
                         <span style="color: ${colorClass};">${prefix}${formattedTotal}</span>
                     </div>
                 `;
@@ -436,11 +437,14 @@ const ExtractModule = (function() {
             `);
 
             // Renderiza os itens do dia
+            const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? ''));
             group.items.forEach(t => {
                 const isVirtual = t.id.includes('_proj');
                 const isConf = !!confirmedItems[_confirmKey(t.id, t.date)];
                 const confClass = isConf ? 'confirmed' : '';
                 const confTitle = isConf ? 'Clique para desmarcar como conferido' : 'Clique para marcar como conferido';
+                const safeDesc = esc(t.desc);
+                const safeCat  = esc(t.category);
 
                 htmlBuffer.push(`
                     <tr class="extract-row ${confClass}">
@@ -452,12 +456,12 @@ const ExtractModule = (function() {
                                         <span class="extract-name ${confClass}"
                                               onclick="toggleConfirmed('${t.id}', '${t.date}')"
                                               title="${confTitle}">
-                                            ${isConf ? _checkSvg : ''}${t.desc}
+                                            ${isConf ? _checkSvg : ''}${safeDesc}
                                         </span>
                                         ${isVirtual ? '<small>(Recorrente)</small>' : ''}
                                     </strong>
                                 </div>
-                                <small>${t.category}</small>
+                                <small>${safeCat}</small>
                             </div>
                         </td>
                         <td class="${t.type}">${t.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>

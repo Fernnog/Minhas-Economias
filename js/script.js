@@ -94,6 +94,10 @@ let pinnedBudgets = JSON.parse(localStorage.getItem('fin_pinned_budgets')) || []
 
 let _expenseCache = {}; // Cache para otimização de renderização
 
+window.invalidateExpenseCache = function () {
+    _expenseCache = {};
+};
+
 /**
  * FONTE ÚNICA DE VERDADE (SSOT) PARA VISIBILIDADE DE TRANSAÇÕES
  * Decide se uma transação deve existir (ser contabilizada/renderizada) em um mês específico.
@@ -364,7 +368,9 @@ function populateCategoryGroups() {
 
 function init() {
     document.querySelectorAll('dialog').forEach(d => {
-        d.addEventListener('click', e => { if (e.target === d) d.close(); });
+        d.addEventListener('click', e => {
+            if (e.target === d && d.dataset.noBackdropClose !== 'true') d.close();
+        });
     });
 
     document.getElementById('btn-next-month')?.addEventListener('click', () => {
@@ -774,7 +780,7 @@ function updateCategorySelect() {
             categorySelect.appendChild(optgroup);
         });
 
-        const ungrouped = categories.filter(c => !assignedSet.has(c) && c !== 'Sem Categoria' && c.toLowerCase() !== 'sem category');
+        const ungrouped = categories.filter(c => !assignedSet.has(c) && c !== 'Sem Categoria' && c !== 'A revisar' && c.toLowerCase() !== 'sem category');
         if (ungrouped.length > 0) {
             const grpOthers = document.createElement('optgroup');
             grpOthers.label = 'Outros';
@@ -787,6 +793,11 @@ function updateCategorySelect() {
             categorySelect.appendChild(grpOthers);
         }
 
+        const optRev = document.createElement('option');
+        optRev.value = 'A revisar';
+        optRev.textContent = 'A revisar';
+        categorySelect.appendChild(optRev);
+
         const optSem = document.createElement('option');
         optSem.value = 'Sem Categoria';
         optSem.textContent = 'Sem Categoria';
@@ -794,8 +805,10 @@ function updateCategorySelect() {
 
     } else {
         let uniqueCats = [...new Set(categories.map(c => c.trim()))];
-        const regularCats = uniqueCats.filter(c => c.toLowerCase() !== 'sem category' && c.toLowerCase() !== 'sem categoria').sort();
-        categories = [...regularCats, 'Sem Categoria'];
+        const regularCats = uniqueCats
+            .filter(c => c.toLowerCase() !== 'sem category' && c.toLowerCase() !== 'sem categoria' && c !== 'A revisar')
+            .sort();
+        categories = [...regularCats, 'A revisar', 'Sem Categoria'];
         categories.forEach(cat => {
             const option = document.createElement('option');
             option.value = cat;
@@ -926,11 +939,12 @@ function renderPinnedBudgets(gastosDoMes, mesAtual, anoAtual) {
                 <div class="progress-fill ${textStatus}" style="width: ${percent}%;"></div>
             </div>`;
 
+        const safeCat = typeof window.escapeHtml === 'function' ? window.escapeHtml(cat) : cat;
         return `
             <div class="pinned-card">
                 <div class="pinned-card-header">
-                    <button class="pinned-category-btn" onclick="openCategoryTransactions('${cat.replace(/'/g, "\\'")}', ${targetMonth}, ${targetYear})">
-                        ${cat} <small style="opacity: 0.7; font-size: 0.75rem;">(${labelMesVisualizado})</small>
+                    <button class="pinned-category-btn" data-category="${safeCat}" onclick="openCategoryTransactions(this.dataset.category, ${targetMonth}, ${targetYear})">
+                        ${safeCat} <small style="opacity: 0.7; font-size: 0.75rem;">(${labelMesVisualizado})</small>
                     </button>
                     <span>${spent.toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'})} / ${limit > 0 ? limit.toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'}) : 'Sem Meta'}</span>
                 </div>
@@ -976,10 +990,13 @@ window.openCategoryTransactions = function(category, mes, ano) {
 
     titleEl.textContent = `${category} — ${nomeMesCapitalizado}`;
 
+    const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? ''));
+    const safeCategory = esc(category);
+
     if (txs.length === 0) {
         contentEl.innerHTML = `
             <p class="cat-tx-empty">
-                Nenhum lançamento de despesa encontrado para <strong>${category}</strong> neste mês.
+                Nenhum lançamento de despesa encontrado para <strong>${safeCategory}</strong> neste mês.
             </p>`;
     } else {
         const total = txs.reduce((acc, t) => acc + t.amount, 0);
@@ -994,13 +1011,14 @@ window.openCategoryTransactions = function(category, mes, ano) {
                 ${txs.map(t => {
                     const dataFormatada = new Date(t.date + 'T00:00:00').toLocaleDateString('pt-BR');
                     const descricao = t.desc ? t.desc : '—';
+                    const safeDesc = esc(descricao);
                     const badgeHTML = t.isProjected
                         ? `<span class="cat-tx-badge">Recorrente</span>`
                         : '';
                     return `
                         <li class="cat-tx-item${t.isProjected ? ' projected' : ''}">
                             <div class="cat-tx-info">
-                                <span class="cat-tx-desc" title="${descricao}">${descricao}</span>
+                                <span class="cat-tx-desc" title="${safeDesc}">${safeDesc}</span>
                                 ${badgeHTML}
                             </div>
                             <div class="cat-tx-meta">
@@ -1078,9 +1096,17 @@ form.addEventListener('submit', function(e) {
                 }
             });
         } else {
-            const transactionData = { id, type, amount, category, date, desc, isRecurring, paymentMethod };
             const index = transactions.findIndex(t => t.id === id);
-            transactions[index] = transactionData;
+            const existing = index > -1 ? transactions[index] : {};
+            const transactionData = {
+                ...existing,
+                id, type, amount, category, date, desc, isRecurring, paymentMethod
+            };
+            if (index > -1) {
+                transactions[index] = transactionData;
+            } else {
+                transactions.push(transactionData);
+            }
             newItemsToSync.push(transactionData);
         }
         document.getElementById('btn-save').innerText = 'Salvar Lançamento';

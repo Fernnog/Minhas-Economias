@@ -20,6 +20,10 @@ const ReportsModule = (function () {
         return value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
     }
 
+    function _esc(str) {
+        return typeof window.escapeHtml === 'function' ? window.escapeHtml(str) : String(str ?? '');
+    }
+
     function _getTxns() {
         return JSON.parse(localStorage.getItem('fin_transactions')) || [];
     }
@@ -125,7 +129,7 @@ const ReportsModule = (function () {
                         const pillText = isNoData ? 'Sem gastos' : `${pillSign} ${_fmt(Math.abs(r.diff))}`;
                         return `
                             <div class="report-row">
-                                <span class="report-row-name">${r.category}</span>
+                                <span class="report-row-name">${_esc(r.category)}</span>
                                 <span class="report-row-values">
                                     <span>${_fmt(r.spent)}</span>
                                     <span class="separator">/</span>
@@ -384,7 +388,7 @@ const ReportsModule = (function () {
                 return `
                     <div class="report-row" style="flex-direction:column; gap:0.3rem; align-items:stretch;">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
-                            <span class="report-row-name">${cat}</span>
+                            <span class="report-row-name">${_esc(cat)}</span>
                             <span style="font-weight:700; color:${currentMeta.color};">${_fmt(expenses[cat])}</span>
                         </div>
                         <div style="height:6px; background:var(--border); border-radius:4px; overflow:hidden;">
@@ -622,7 +626,7 @@ const ReportsModule = (function () {
                     return `
                         <div class="imprev-sub-row">
                             <div class="imprev-sub-header">
-                                <span class="imprev-sub-name">${name}</span>
+                                <span class="imprev-sub-name">${_esc(name)}</span>
                                 <span class="imprev-sub-value">${_fmt(val)}</span>
                             </div>
                             <div class="imprev-sub-bar-track">
@@ -1221,7 +1225,7 @@ const ReportsModule = (function () {
         const { filtered, total } = _getFilteredCategoryData(_catExtractState.category, _catExtractState.year, _catExtractState.month);
 
         if (filtered.length === 0) {
-            content.innerHTML = `<p class="report-empty" style="color:var(--text-light);">Nenhum registro encontrado para <strong>${_catExtractState.category}</strong> em ${titleMonth.textContent}.</p>`;
+            content.innerHTML = `<p class="report-empty" style="color:var(--text-light);">Nenhum registro encontrado para <strong>${_esc(_catExtractState.category)}</strong> em ${_esc(titleMonth.textContent)}.</p>`;
             return;
         }
 
@@ -1236,10 +1240,11 @@ const ReportsModule = (function () {
                 ${filtered.map(t => {
                     const dt = new Date(t.date + 'T00:00:00').toLocaleDateString('pt-BR');
                     const color = t.type === 'despesa' ? 'var(--danger)' : 'var(--success)';
+                    const safeDesc = _esc(t.desc || '—');
                     return `
                         <li class="cat-tx-item ${t.isProjected ? 'projected' : ''}">
                             <div class="cat-tx-info">
-                                <span class="cat-tx-desc">${t.desc || '—'}</span>
+                                <span class="cat-tx-desc">${safeDesc}</span>
                                 ${t.isProjected ? '<span class="cat-tx-badge">Recorrente/Projetado</span>' : ''}
                             </div>
                             <div class="cat-tx-meta">
