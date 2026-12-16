@@ -21,7 +21,7 @@
 
     <!-- Local: <head>, logo abaixo do link do style.css -->
     <link rel="stylesheet" href="style.css?v=2.0.0">
-    <link rel="stylesheet" href="reports.css?v=2.1.0">
+    <link rel="stylesheet" href="reports.css?v=2.2.0">
     <!-- html2pdf removido: Sistema agora utiliza jsPDF nativo de ponta a ponta -->
     
     <!-- NOVO: Biblioteca Vetorial jsPDF Standalone -->
@@ -456,12 +456,12 @@
                             <span class="report-card-cta">Configurar →</span>
                         </button>
 
-                        <button class="report-launcher-card report-launcher-ai" onclick="document.getElementById('export-ai-dialog').showModal()">
+                        <button class="report-launcher-card report-launcher-ai" onclick="ReportsModule.openAIExportDialog()">
                             <div class="report-card-icon">
                                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="7.5 4.21 12 6.81 16.5 4.21"></polyline><polyline points="7.5 19.79 7.5 14.6 3 12"></polyline><polyline points="21 12 16.5 14.6 16.5 19.79"></polyline><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
                             </div>
                             <h4 class="report-card-title">Exportar para IA</h4>
-                            <p class="report-card-desc">Gere um prompt detalhado para analisar no ChatGPT.</p>
+                            <p class="report-card-desc">Gere um resumo objetivo por ciclo do cartão com destaques, fixos e parcelas futuras.</p>
                             <span class="report-card-cta">Gerar Dados →</span>
                         </button>
 
@@ -636,21 +636,55 @@
         <div id="report5-content" class="report-dialog-body"></div>
     </dialog>
 
-    <dialog id="export-ai-dialog" class="report-dialog" style="max-width: 400px;">
+    <dialog id="export-ai-dialog" class="report-dialog ai-export-dialog">
         <div class="dialog-header">
-            <h3>Exportar para IA</h3>
+            <h3>Exportar Análise para IA</h3>
             <button class="close-dialog" onclick="document.getElementById('export-ai-dialog').close()">&times;</button>
         </div>
-        <div class="report-dialog-body" style="text-align: center; padding: 2rem 1.5rem;">
-            <p style="margin-bottom: 1.5rem; font-size: 0.9rem; color: var(--text-light);">Selecione o mês para compilar todos os dados em formato texto (Markdown).</p>
-            <div style="display: flex; justify-content: center; gap: 1rem; align-items: center;">
-                <input type="month" id="ai-export-month-input" class="form-select-sm" style="padding: 0.6rem; border-radius: 8px; border: 1px solid var(--border);" required>
-                <button class="icon-btn-small btn-dark-gold" title="Baixar Arquivo TXT" onclick="ReportsModule.exportAITxtReport()">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <div class="report-dialog-body ai-export-body">
+            <p class="ai-export-intro">
+                Compila destaques, orçamentos, fixos, parcelas futuras (M+1 a M+3 + dívida total) e categorias ativas em 4 blocos objetivos alinhados ao ciclo do cartão.
+            </p>
+
+            <div class="ai-export-controls">
+                <div class="ai-export-field">
+                    <label for="ai-export-month-input">Mês da Fatura / Orçamento</label>
+                    <input type="month" id="ai-export-month-input" required onchange="ReportsModule._updateAIExportPreview()">
+                </div>
+                <div class="ai-export-field ai-export-field-sm">
+                    <label for="ai-export-cycle-start-day">Início do Ciclo</label>
+                    <input type="number" id="ai-export-cycle-start-day" min="1" max="28" value="16" onchange="ReportsModule._updateAIExportPreview()">
+                </div>
+            </div>
+
+            <div id="ai-export-cycle-preview" class="ai-export-preview-box"></div>
+
+            <div class="ai-export-options">
+                <label class="ai-export-checkbox">
+                    <input type="checkbox" id="ai-export-include-prompt" checked>
+                    <span>Incluir prompt padrão no topo (desmarque para usar seu próprio prompt)</span>
+                </label>
+                <label class="ai-export-checkbox">
+                    <input type="checkbox" id="ai-export-include-ledger">
+                    <span>Incluir extrato completo de lançamentos do ciclo (modo detalhado)</span>
+                </label>
+            </div>
+
+            <div class="ai-export-actions">
+                <button type="button" class="btn-dark-gold ai-export-btn-primary" onclick="ReportsModule.exportAITxtReport('copy')">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                    </svg>
+                    Copiar para IA
+                </button>
+                <button type="button" class="btn-ghost-sm ai-export-btn-secondary" onclick="ReportsModule.exportAITxtReport('download')">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                         <polyline points="7 10 12 15 17 10"></polyline>
                         <line x1="12" y1="15" x2="12" y2="3"></line>
                     </svg>
+                    Baixar .md
                 </button>
             </div>
         </div>
@@ -763,7 +797,7 @@
                     </label>
                     <div class="md-cutoff-wrap">
                         <label for="md-cutoff-day">Dia de virada:</label>
-                        <input type="number" id="md-cutoff-day" min="1" max="28" value="15" onchange="MarkdownImportModule.recalculateDates()">
+                        <input type="number" id="md-cutoff-day" min="1" max="28" value="16" onchange="MarkdownImportModule.recalculateDates()">
                     </div>
                 </div>
 
@@ -814,15 +848,15 @@
    <script src="js/firebase-service.js"></script>
     
     <script src="js/toast-module.js"></script>
-    <script src="js/payment-config.js"></script>
+    <script src="js/payment-config.js?v=2.2.0"></script>
     <script src="js/category-groups.js"></script>
-    <script src="js/category-manager.js"></script>
+    <script src="js/category-manager.js?v=2.2.0"></script>
     
     <script src="js/budget.js"></script>
     <script src="js/extract.js"></script>
-    <script src="js/reports.js"></script>
-    <script src="js/budget-projector.js"></script>
-    <script src="js/markdown-import.js"></script>
+    <script src="js/reports.js?v=2.2.0"></script>
+    <script src="js/budget-projector.js?v=2.2.0"></script>
+    <script src="js/markdown-import.js?v=2.2.0"></script>
     <script src="js/script.js"></script>
 </body>
 </html>

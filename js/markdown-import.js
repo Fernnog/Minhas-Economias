@@ -89,9 +89,12 @@ const MarkdownImportModule = (function () {
         const applyEl = document.getElementById('md-apply-invoice-rule');
         const cutoffEl = document.getElementById('md-cutoff-day');
         const applyInvoiceRule = applyEl ? applyEl.checked : true;
-        let cutoffDay = parseInt(cutoffEl ? cutoffEl.value : String(window.DEFAULT_CARD_CUTOFF_DAY || 15), 10);
-        if (isNaN(cutoffDay) || cutoffDay < 1 || cutoffDay > 28) cutoffDay = 15;
-        return { applyInvoiceRule, cutoffDay };
+        const defaultStart = typeof window.getConfiguredCycleStartDay === 'function'
+            ? window.getConfiguredCycleStartDay()
+            : (window.DEFAULT_CYCLE_START_DAY || 16);
+        let cycleStartDay = parseInt(cutoffEl ? cutoffEl.value : String(defaultStart), 10);
+        if (isNaN(cycleStartDay) || cycleStartDay < 1 || cycleStartDay > 28) cycleStartDay = defaultStart;
+        return { applyInvoiceRule, cycleStartDay };
     }
 
     function _validateItem(item) {
@@ -241,7 +244,11 @@ const MarkdownImportModule = (function () {
         if (hint) hint.textContent = 'Nenhum arquivo selecionado';
         if (err) { err.classList.add('hidden'); err.textContent = ''; }
         if (applyEl) applyEl.checked = true;
-        if (cutoffEl) cutoffEl.value = window.DEFAULT_CARD_CUTOFF_DAY || 15;
+        if (cutoffEl) {
+            cutoffEl.value = typeof window.getConfiguredCycleStartDay === 'function'
+                ? window.getConfiguredCycleStartDay()
+                : (window.DEFAULT_CYCLE_START_DAY || 16);
+        }
 
         document.getElementById('md-import-dialog')?.showModal();
     }
@@ -287,7 +294,7 @@ const MarkdownImportModule = (function () {
         try {
             const existingLocalUids = new Set((transactions || []).map(t => t.importUid).filter(Boolean));
             const seenInFile = new Set();
-            const { applyInvoiceRule, cutoffDay } = _getRuleControls();
+            const { applyInvoiceRule, cycleStartDay } = _getRuleControls();
 
             const validItems = [];
             const invalidItems = [];
@@ -314,7 +321,7 @@ const MarkdownImportModule = (function () {
 
                 const catMap = _mapCategory(raw.categoria);
                 const accMap = _mapAccount(raw.conta);
-                const finalDate = window.calculateInvoiceDate(raw.data, accMap.mapped, raw.tipo, { applyInvoiceRule, cutoffDay });
+                const finalDate = window.calculateInvoiceDate(raw.data, accMap.mapped, raw.tipo, { applyInvoiceRule, cycleStartDay });
 
                 const itemObj = {
                     uid,
@@ -554,10 +561,10 @@ const MarkdownImportModule = (function () {
 
     function recalculateDates() {
         if (!_parsedState) return;
-        const { applyInvoiceRule, cutoffDay } = _getRuleControls();
+        const { applyInvoiceRule, cycleStartDay } = _getRuleControls();
         _parsedState.validItems.forEach((item, idx) => {
             if (!item.isDuplicate && !item.manualDateOverride) {
-                item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cutoffDay });
+                item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cycleStartDay });
                 _syncCardVisualState(idx);
             }
         });
@@ -602,8 +609,8 @@ const MarkdownImportModule = (function () {
 
         // Preserva data manual se o usuário já tiver editado; caso contrário, recalcula automaticamente
         if (!item.manualDateOverride) {
-            const { applyInvoiceRule, cutoffDay } = _getRuleControls();
-            item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cutoffDay });
+            const { applyInvoiceRule, cycleStartDay } = _getRuleControls();
+            item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cycleStartDay });
         }
 
         _syncCardVisualState(idx);
@@ -624,8 +631,8 @@ const MarkdownImportModule = (function () {
         if (!_parsedState || !_parsedState.validItems[idx]) return;
         const item = _parsedState.validItems[idx];
         item.manualDateOverride = false;
-        const { applyInvoiceRule, cutoffDay } = _getRuleControls();
-        item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cutoffDay });
+        const { applyInvoiceRule, cycleStartDay } = _getRuleControls();
+        item.finalDate = window.calculateInvoiceDate(item.rawDate, item.mappedPayment, item.tipo, { applyInvoiceRule, cycleStartDay });
         _syncCardVisualState(idx);
         _renderPreviewSummary();
     }

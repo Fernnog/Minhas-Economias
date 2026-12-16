@@ -6,6 +6,19 @@
 
 const ReportsModule = (function () {
 
+    // ===================================================
+    // CONSTANTE DE PROMPT ISOLADA (fácil substituição pelo usuário)
+    // ===================================================
+    const AI_PROMPT_TEMPLATE = (ctx) => [
+        `## PROMPT DE ANÁLISE`,
+        `Aja como consultor financeiro familiar objetivo e prático. O ciclo financeiro opera de **${ctx.cycleLabel}** (cartões CEF venc. dia 25 e Passaí dia 24 + Débito/Pix datados no mesmo período).`,
+        `Responda de forma direta em **4 pontos curtos**:`,
+        `1. **Destaques:** avalie estouros e ritmo variável vs. tempo restante (${ctx.daysLeft}d até o corte). Em ciclo aberto, lembre que "Restante no Ciclo" é verba ainda necessária até o corte — remanejar significa reduzir consumo futuro na origem.`,
+        `2. **Remanejamento:** se houver estouro ou risco real, indique exatamente de quais orçamentos com saldo variável redirecionar o valor.`,
+        `3. **Parcelamentos (M+1 a M+3 e Dívida Total):** avalie o peso das parcelas fora do orçamento comum/imprevistos sobre a renda e o "Saldo Pós-Orçamentos", recomendando ações concretas.`,
+        `4. **Ações Imediatas:** até 3 recomendações práticas até o fechamento do ciclo.`
+    ].join('\n');
+
     let _pmState = { year: null, month: null, method: 'debito' };
 
     // Estado do Relatório 5
@@ -920,169 +933,844 @@ const ReportsModule = (function () {
     }
 
     // ===================================================
-    // EXPORTAÇÃO: DADOS PARA INTELIGÊNCIA ARTIFICIAL (TXT/MD)
+    // HELPERS DO DOSSIÊ EXECUTIVO PARA IA (REGIME DE CICLO)
     // ===================================================
-    function exportAITxtReport() {
-        const monthInput = document.getElementById('ai-export-month-input').value;
-        if (!monthInput) {
-            if(typeof showToast === 'function') showToast('Selecione um mês primeiro.');
-            return;
-        }
-        
-        const [y, m] = monthInput.split('-');
-        const year = parseInt(y);
-        const month = parseInt(m) - 1;
-        const txns = _getTxns();
-        
-        let totalIncome = 0;
-        let totalExpense = 0;
-        let fixedExpense = 0;
-        let variableExpense = 0;
-        let totalImprev = 0;
-        
-        const catTotals = {};
-        const detailedTxns = [];
 
-        // Identificação estrutural das subcategorias de imprevistos
+    function _getCategories() {
+        return JSON.parse(localStorage.getItem('fin_categories')) || [];
+    }
+
+    function _getPinnedBudgets() {
+        return JSON.parse(localStorage.getItem('fin_pinned_budgets')) || [];
+    }
+
+    function _getSyncDates() {
+        return JSON.parse(localStorage.getItem('fin_sync_dates')) || {};
+    }
+
+    function _paymentLabel(method) {
+        if (!method) return 'Sem método';
+        if (window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[method]) {
+            return window.PAYMENT_CONFIG[method].label;
+        }
+        return method;
+    }
+
+    /**
+     * Sanitiza qualquer texto para célula de tabela Markdown (impede quebra por '|' ou '\n').
+     */
+    function _mdCell(value) {
+        return String(value ?? '—')
+            .replace(/\r?\n+/g, ' ')
+            .replace(/\|/g, '\\|')
+            .trim() || '—';
+    }
+
+    function _formatIsoToBr(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '—';
+        const [y, m, d] = iso.split('-');
+        return `${d}/${m}/${y}`;
+    }
+
+    function _formatIsoShort(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '—';
+        const [, m, d] = iso.split('-');
+        return `${d}/${m}`;
+    }
+
+    function _addMonthYear(year, month, offset) {
+        const d = new Date(year, month + offset, 1);
+        return { year: d.getFullYear(), month: d.getMonth() };
+    }
+
+    function _formatMonthYearShort(year, month) {
+        return `${String(month + 1).padStart(2, '0')}/${year}`;
+    }
+
+    function _isTxnActiveSSOT(t, year, month) {
+        if (typeof window.isTransactionActiveInMonth === 'function') {
+            return window.isTransactionActiveInMonth(t, year, month);
+        }
+        const targetMonthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
+        const originMonthStr = (t.date || '').slice(0, 7);
+        if (t.skippedDates && t.skippedDates.some(sd => sd.startsWith(targetMonthStr))) return false;
+        if (t.recurrenceEndDate && targetMonthStr >= t.recurrenceEndDate.slice(0, 7)) return false;
+        if (originMonthStr === targetMonthStr) return true;
+        return Boolean(t.isRecurring && originMonthStr < targetMonthStr);
+    }
+
+    function _getActiveTxnsForMonth(txns, year, month) {
+        const monthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
+        const maxDay = new Date(year, month + 1, 0).getDate();
+        const active = [];
+
+        txns.forEach(t => {
+            if (!t || typeof t.date !== 'string') return;
+            if (!_isTxnActiveSSOT(t, year, month)) return;
+
+            const isOrigin = t.date.slice(0, 7) === monthStr;
+            const origDay = parseInt(t.date.slice(8, 10), 10) || 1;
+            const safeDay = String(Math.min(origDay, maxDay)).padStart(2, '0');
+            active.push({
+                ...t,
+                effectiveDate: isOrigin ? t.date : `${monthStr}-${safeDay}`,
+                isProjected: !isOrigin
+            });
+        });
+
+        return active;
+    }
+
+    /**
+     * Indexa em O(N) os prefixos de IDs no padrão oficial de parcelas ('<baseId>_<indice>').
+     * Usado apenas como fallback validado (exige >= 2 parcelas irmãs) caso a descrição tenha sido editada.
+     */
+    function _buildInstallmentIndex(txns) {
+        const siblingCount = new Map();
+        txns.forEach(t => {
+            if (!t || t.isRecurring || typeof t.id !== 'string') return;
+            const m = t.id.match(/^(.+)_(\d+)$/);
+            if (m) {
+                const base = m[1];
+                siblingCount.set(base, (siblingCount.get(base) || 0) + 1);
+            }
+        });
+        return siblingCount;
+    }
+
+    /**
+     * Identificação estrita de compras parceladas:
+     * 1) Padrão textual oficial '(X/Y)' no fim da descrição (gravado por script.js e markdown-import.js)
+     * 2) Fallback seguro: ID '<base>_<n>' com >= 2 irmãs no histórico.
+     */
+    function _parseInstallment(t, siblingCountMap) {
+        if (!t || t.isRecurring || t.isProjected) return null;
+        const desc = (t.desc || '').trim();
+        const idMatch = typeof t.id === 'string' ? t.id.match(/^(.+)_(\d+)$/) : null;
+        const baseId = idMatch ? idMatch[1] : null;
+        const descMatch = desc.match(/\((\d+)\/(\d+)\)\s*$/);
+
+        if (descMatch) {
+            const current = parseInt(descMatch[1], 10);
+            const total = parseInt(descMatch[2], 10);
+            if (total >= 2 && current >= 1 && current <= total) {
+                return {
+                    planKey: baseId || `${desc.replace(/\s*\(\d+\/\d+\)\s*$/, '').trim().toLowerCase()}|${t.paymentMethod || ''}`,
+                    baseDesc: desc.replace(/\s*\(\d+\/\d+\)\s*$/, '').trim() || desc,
+                    current,
+                    total,
+                    remainingAfter: total - current
+                };
+            }
+        }
+
+        if (baseId && siblingCountMap && (siblingCountMap.get(baseId) || 0) >= 2) {
+            const total = siblingCountMap.get(baseId);
+            const idx = parseInt(idMatch[2], 10) + 1;
+            return {
+                planKey: baseId,
+                baseDesc: desc || 'Parcelamento',
+                current: idx <= total ? idx : null,
+                total,
+                remainingAfter: idx <= total ? (total - idx) : null
+            };
+        }
+
+        return null;
+    }
+
+    /**
+     * Mapa categoria -> orçamento ativo no mês ('unico' sobrescreve 'mensal').
+     */
+    function _getActiveBudgetMap(budgets, year, month) {
+        const monthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
+        const map = new Map();
+
+        budgets.forEach(b => {
+            if (!b || !b.category || b.amount == null || isNaN(b.amount)) return;
+            if (b.type === 'mensal' && !map.has(b.category)) map.set(b.category, { ...b });
+        });
+        budgets.forEach(b => {
+            if (!b || !b.category || b.amount == null || isNaN(b.amount)) return;
+            if (b.type === 'unico' && b.targetMonth === monthStr) map.set(b.category, { ...b });
+        });
+        return map;
+    }
+
+    /**
+     * Coleta transações em REGIME DE CICLO FINANCEIRO PURO (sem mistura de réguas):
+     * - Receitas: competência do mês M (financiam as faturas e contas de M).
+     * - Despesas de Cartão (CEF/Passaí) e Sem Método: mês de fatura M.
+     * - Despesas no Débito/Pix (incluindo recorrentes projetadas): estritamente em [cycle.startIso, cycle.endIso].
+     * Retorna também os totais de conciliação em relação ao mês civil exibido nas telas.
+     */
+    function _getCycleTransactions(txns, year, month, cycle) {
+        const currTxns = _getActiveTxnsForMonth(txns, year, month);
+        if (!cycle.isCrossMonth) {
+            return {
+                items: currTxns,
+                prevDebitAdded: 0,
+                currDebitDeferred: 0,
+                prevDebitCount: 0,
+                currDebitDeferredCount: 0
+            };
+        }
+
+        const prevTxns = _getActiveTxnsForMonth(txns, cycle.prevYear, cycle.prevMonth);
+        const items = [];
+        let prevDebitAdded = 0;
+        let prevDebitCount = 0;
+        let currDebitDeferred = 0;
+        let currDebitDeferredCount = 0;
+
+        // 1. Débito/Pix da segunda metade do mês anterior (ex.: 16 a 30/M-1), incluindo recorrentes
+        prevTxns.forEach(t => {
+            if (t.type === 'despesa' && t.paymentMethod === 'debito' && t.effectiveDate >= cycle.startIso) {
+                items.push({ ...t, _cycleSource: 'prev_debit' });
+                if (t.category !== 'Sem Categoria') {
+                    prevDebitAdded += t.amount;
+                    prevDebitCount += 1;
+                }
+            }
+        });
+
+        // 2. Transações do mês M (receitas + cartões/outros + Débito/Pix até o corte)
+        currTxns.forEach(t => {
+            if (t.type === 'receita') {
+                items.push({ ...t, _cycleSource: 'curr_income' });
+                return;
+            }
+            if (t.type === 'despesa' && t.paymentMethod === 'debito') {
+                if (t.effectiveDate <= cycle.endIso) {
+                    items.push({ ...t, _cycleSource: 'curr_debit' });
+                } else if (t.category !== 'Sem Categoria') {
+                    currDebitDeferred += t.amount;
+                    currDebitDeferredCount += 1;
+                }
+                return;
+            }
+            items.push({ ...t, _cycleSource: 'curr_card_or_other' });
+        });
+
+        return {
+            items,
+            prevDebitAdded,
+            currDebitDeferred,
+            prevDebitCount,
+            currDebitDeferredCount
+        };
+    }
+
+    function openAIExportDialog() {
+        const dialog = document.getElementById('export-ai-dialog');
+        const monthInput = document.getElementById('ai-export-month-input');
+        const startDayInput = document.getElementById('ai-export-cycle-start-day');
+        if (!dialog || !monthInput) return;
+
+        const defaultStartDay = typeof window.getConfiguredCycleStartDay === 'function'
+            ? window.getConfiguredCycleStartDay()
+            : 16;
+
+        if (startDayInput) startDayInput.value = defaultStartDay;
+
+        const target = typeof window.getActiveCycleTargetMonth === 'function'
+            ? window.getActiveCycleTargetMonth(new Date(), defaultStartDay)
+            : { year: new Date().getFullYear(), month: new Date().getMonth() };
+
+        monthInput.value = `${target.year}-${String(target.month + 1).padStart(2, '0')}`;
+
+        _updateAIExportPreview();
+        dialog.showModal();
+    }
+
+    function _updateAIExportPreview() {
+        const previewEl = document.getElementById('ai-export-cycle-preview');
+        const monthVal = document.getElementById('ai-export-month-input')?.value;
+        const startDayVal = parseInt(document.getElementById('ai-export-cycle-start-day')?.value, 10) || 16;
+        if (!previewEl || !monthVal) return;
+
+        const [yStr, mStr] = monthVal.split('-');
+        const year = parseInt(yStr, 10);
+        const month = parseInt(mStr, 10) - 1;
+
+        const cycle = window.getFinancialCycleWindow(year, month, startDayVal);
+        const txns = _getTxns();
+        const budgets = _getBudgets();
+        const pinned = _getPinnedBudgets();
+        const siblingMap = _buildInstallmentIndex(txns);
+        const activeBudgetMap = _getActiveBudgetMap(budgets, year, month);
+        const cycleData = _getCycleTransactions(txns, year, month, cycle);
+
+        const nextM = _addMonthYear(year, month, 1);
+        const nextCycle = window.getFinancialCycleWindow(nextM.year, nextM.month, startDayVal);
+        const m1InstCount = _getCycleTransactions(txns, nextM.year, nextM.month, nextCycle).items
+            .filter(t => t.type === 'despesa' && t.category !== 'Sem Categoria' && _parseInstallment(t, siblingMap))
+            .length;
+
+        const badgeText = cycle.status === 'ativo'
+            ? `${cycle.elapsedPct.toFixed(0)}% decorrido • ${cycle.daysLeft}d até corte`
+            : (cycle.status === 'encerrado' ? 'Ciclo encerrado' : 'Ciclo futuro');
+
+        const debitNote = cycleData.prevDebitCount > 0
+            ? `• ${cycleData.prevDebitCount} Déb/Pix da virada somado(s)`
+            : '';
+
+        previewEl.innerHTML = `
+            <div class="ai-preview-cycle-line">
+                <strong>Ciclo: ${_esc(cycle.label)}</strong>
+                <span class="ai-preview-badge">${_esc(badgeText)}</span>
+            </div>
+            <div class="ai-preview-metrics">
+                <span>★ ${pinned.length} destaque(s)</span>
+                <span>• ${activeBudgetMap.size} orçamento(s)</span>
+                <span>• ${m1InstCount} parcela(s) em ${_formatMonthYearShort(nextM.year, nextM.month)}</span>
+                ${debitNote ? `<span>${_esc(debitNote)}</span>` : ''}
+            </div>
+        `;
+    }
+
+    function _buildAIMarkdownReport(year, month, options = {}) {
+        const {
+            cycleStartDay = 16,
+            includePrompt = true,
+            includeLedger = false
+        } = options;
+
+        const txns = _getTxns();
+        const budgets = _getBudgets();
+        const pinnedList = _getPinnedBudgets();
+        const allCategories = _getCategories();
+        const syncDates = _getSyncDates();
+        const siblingMap = _buildInstallmentIndex(txns);
+
         const groups = (typeof CategoryGroups !== 'undefined') ? CategoryGroups.getGroups() : [];
         const imprevGroup = groups.find(g => g.id === 'imprevistos');
         const imprevSubs = imprevGroup ? imprevGroup.subcategories : [];
 
-        // Função auxiliar robusta para verificar se a transação está ativa no mês/ano alvo
-        const isTxnActive = (t, targetYear, targetMonth) => {
-            const d = new Date(t.date + 'T00:00:00');
-            const tYear = d.getFullYear();
-            const tMonth = d.getMonth();
-            
-            if (tYear === targetYear && tMonth === targetMonth) return { active: true, recurring: false, date: t.date };
-            
-            if (t.isRecurring && (tYear < targetYear || (tYear === targetYear && tMonth < targetMonth))) {
-                const mesStr = `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`;
-                const fim = t.recurrenceEndDate ? new Date(t.recurrenceEndDate) : null;
-                const isSkipped = t.skippedDates && t.skippedDates.some(sd => sd.startsWith(mesStr));
-                
-                if (!isSkipped && (!fim || new Date(targetYear, targetMonth, 1) < fim)) {
-                    return { active: true, recurring: true, date: `${mesStr}-${String(d.getDate()).padStart(2, '0')}` };
-                }
+        const isImprevCat = (cat) => imprevSubs.includes(cat) || String(cat || '').toLowerCase() === 'imprevistos';
+        const getGroupName = (cat) => {
+            if (typeof CategoryGroups !== 'undefined') {
+                const parent = CategoryGroups.getParentOf(cat);
+                if (parent) return parent.name;
             }
-            return { active: false, recurring: false, date: null };
+            return 'Outros';
         };
 
-        const isImprevisto = (t) => {
-            const cat = t.category || '';
-            return imprevSubs.includes(cat) || cat.toLowerCase() === 'imprevistos' || (imprevGroup && imprevSubs.length === 0 && cat.toLowerCase() === 'imprevistos');
+        const cycle = window.getFinancialCycleWindow(year, month, cycleStartDay);
+        const activeBudgetMap = _getActiveBudgetMap(budgets, year, month);
+        const cycleBundle = _getCycleTransactions(txns, year, month, cycle);
+        const cycleTxns = cycleBundle.items;
+
+        const monthLabelLong = new Date(year, month, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+        const monthLabel = monthLabelLong.charAt(0).toUpperCase() + monthLabelLong.slice(1);
+        const monthCode = _formatMonthYearShort(year, month);
+
+        // 1. Classificação das transações do ciclo
+        let totalIncome = 0;
+        let totalExpense = 0;
+        let fixedExpense = 0;
+        let installmentExpense = 0;
+        let variableExpense = 0;
+        let totalImprev = 0;
+
+        const catStats = {};
+        const methodTotals = { cartao2: 0, cartao1: 0, debito: 0, other: 0 };
+        const fixedItems = [];
+        const outOfBudgetAvulsos = [];
+        const uncategorizedItems = [];
+
+        const ensureCatStat = (cat) => {
+            if (!catStats[cat]) {
+                catStats[cat] = {
+                    total: 0, fixed: 0, installment: 0, variable: 0,
+                    byMethod: { cartao2: 0, cartao1: 0, debito: 0, other: 0 }
+                };
+            }
+            return catStats[cat];
         };
 
-        // 1. Processamento do Mês Atual
-        txns.forEach(t => {
-            const status = isTxnActive(t, year, month);
-            if (status.active) {
-                if (t.type === 'receita') totalIncome += t.amount;
-                if (t.type === 'despesa') {
-                    totalExpense += t.amount;
-                    catTotals[t.category] = (catTotals[t.category] || 0) + t.amount;
-                    
-                    if (t.isRecurring || status.recurring) fixedExpense += t.amount;
-                    else variableExpense += t.amount;
+        cycleTxns.forEach(t => {
+            const cat = t.category || 'Sem Categoria';
+            if (cat === 'Sem Categoria') {
+                uncategorizedItems.push(t);
+                return;
+            }
+            if (t.type === 'receita') {
+                totalIncome += t.amount;
+                return;
+            }
+            if (t.type !== 'despesa') return;
 
-                    if (isImprevisto(t)) totalImprev += t.amount;
-                }
-                detailedTxns.push({
-                    date: status.date,
-                    type: t.type,
-                    desc: t.desc || 'Sem descrição',
-                    category: t.category,
-                    amount: t.amount,
-                    method: t.paymentMethod || 'Sem método'
-                });
+            totalExpense += t.amount;
+            const cs = ensureCatStat(cat);
+            cs.total += t.amount;
+
+            const pmKey = (t.paymentMethod === 'cartao2' || t.paymentMethod === 'cartao1' || t.paymentMethod === 'debito')
+                ? t.paymentMethod
+                : 'other';
+            cs.byMethod[pmKey] += t.amount;
+            methodTotals[pmKey] += t.amount;
+
+            if (isImprevCat(cat)) totalImprev += t.amount;
+
+            const isFixed = Boolean(t.isRecurring || t.isProjected);
+            const instInfo = _parseInstallment(t, siblingMap);
+
+            if (isFixed) {
+                fixedExpense += t.amount;
+                cs.fixed += t.amount;
+                fixedItems.push(t);
+            } else if (instInfo) {
+                installmentExpense += t.amount;
+                cs.installment += t.amount;
+            } else {
+                variableExpense += t.amount;
+                cs.variable += t.amount;
+                if (!activeBudgetMap.has(cat)) outOfBudgetAvulsos.push(t);
             }
         });
 
-        // 2. Projeção Completa (Próximos 6 meses)
-        const futureMonths = [];
-        for (let i = 1; i <= 6; i++) {
-            let targetMonth = month + i;
-            let targetYear = year;
-            if (targetMonth > 11) {
-                targetMonth -= 12;
-                targetYear += 1;
+        // 2. Avaliador de Status e Pacing (ESTRITAMENTE sobre a camada variável + warmup)
+        const evaluateBudget = (cat, limit) => {
+            const cs = catStats[cat] || { total: 0, fixed: 0, installment: 0, variable: 0, byMethod: { cartao2: 0, cartao1: 0, debito: 0, other: 0 } };
+            const rigid = cs.fixed + cs.installment;
+            const remaining = limit - cs.total;
+            const pctTotal = limit > 0 ? (cs.total / limit) * 100 : (cs.total > 0 ? 100 : 0);
+            const variableBudget = Math.max(0, limit - rigid);
+            const varPct = variableBudget > 0 ? (cs.variable / variableBudget) * 100 : (cs.variable > 0 ? 100 : 0);
+            const dailyAllowance = (cycle.status === 'ativo' && remaining > 0) ? (remaining / Math.max(1, cycle.daysLeft)) : null;
+
+            let status = 'OK';
+            if (limit <= 0) {
+                status = 'Sem Meta';
+            } else if (rigid > limit) {
+                status = 'ESTOURADO (Fixos+Parc.)';
+            } else if (cs.total > limit) {
+                status = 'ESTOURADO';
+            } else if (cycle.status === 'ativo' && cycle.elapsedDays >= 6 && cycle.elapsedPct >= 20 && variableBudget > 0 && varPct > cycle.elapsedPct + 15) {
+                status = `RITMO ALTO (Var ${varPct.toFixed(0)}%)`;
+            } else if (pctTotal >= 85) {
+                status = 'ATENÇÃO';
             }
-            
-            let fIncome = 0;
-            let fFixed = 0;
-            let fVar = 0;
-            let fImprev = 0;
-            
-            txns.forEach(t => {
-                const status = isTxnActive(t, targetYear, targetMonth);
-                if (status.active) {
-                    if (t.type === 'receita') fIncome += t.amount;
-                    if (t.type === 'despesa') {
-                        if (t.isRecurring || status.recurring) fFixed += t.amount;
-                        else fVar += t.amount;
-                        if (isImprevisto(t)) fImprev += t.amount;
+
+            return { cs, rigid, remaining, pctTotal, variableBudget, varPct, dailyAllowance, status };
+        };
+
+        // 3. Projeção de Comprometimento M..M+3 + Extrato M+1
+        const horizon = [];
+        let m1Installments = [];
+
+        for (let offset = 0; offset <= 3; offset++) {
+            const ref = _addMonthYear(year, month, offset);
+            const refBudgets = _getActiveBudgetMap(budgets, ref.year, ref.month);
+            const refCycle = window.getFinancialCycleWindow(ref.year, ref.month, cycleStartDay);
+            const refTxns = offset === 0
+                ? cycleTxns
+                : _getCycleTransactions(txns, ref.year, ref.month, refCycle).items;
+
+            let hIncome = 0;
+            let hFixedTotal = 0;
+            let hFixedOutBudget = 0;
+            let hInstBudget = 0;
+            let hInstOutBudget = 0;
+            let hEndingInstValue = 0;
+            const rigidByBudgetedCat = {};
+            const refInstList = [];
+
+            refTxns.forEach(t => {
+                const cat = t.category || 'Sem Categoria';
+                if (cat === 'Sem Categoria') return;
+                if (t.type === 'receita') { hIncome += t.amount; return; }
+                if (t.type !== 'despesa') return;
+
+                const hasBudget = refBudgets.has(cat);
+                const isFixed = Boolean(t.isRecurring || t.isProjected);
+                const instInfo = _parseInstallment(t, siblingMap);
+
+                if (isFixed) {
+                    hFixedTotal += t.amount;
+                    if (hasBudget) rigidByBudgetedCat[cat] = (rigidByBudgetedCat[cat] || 0) + t.amount;
+                    else hFixedOutBudget += t.amount;
+                } else if (instInfo) {
+                    if (hasBudget) {
+                        hInstBudget += t.amount;
+                        rigidByBudgetedCat[cat] = (rigidByBudgetedCat[cat] || 0) + t.amount;
+                    } else {
+                        hInstOutBudget += t.amount;
                     }
+                    if (instInfo.remainingAfter === 0) hEndingInstValue += t.amount;
+
+                    const isImprev = isImprevCat(cat);
+                    refInstList.push({
+                        tx: t,
+                        info: instInfo,
+                        hasBudget,
+                        tag: isImprev
+                            ? (hasBudget ? 'Imprevisto (Orç.)' : 'Imprevisto (Fora Orç.)')
+                            : (hasBudget ? 'No Orçamento' : 'Fora do Orç.')
+                    });
                 }
             });
-            futureMonths.push({ month: targetMonth, year: targetYear, income: fIncome, fixed: fFixed, variable: fVar, imprev: fImprev });
+
+            // Compromisso total planejado sem dupla contagem:
+            // max(meta, fixos+parcelas da categoria) + fixos fora de orçamento + parcelas fora de orçamento
+            let plannedBudgetsNeed = 0;
+            refBudgets.forEach((b, cat) => {
+                plannedBudgetsNeed += Math.max(b.amount, rigidByBudgetedCat[cat] || 0);
+            });
+
+            const hTotalInst = hInstBudget + hInstOutBudget;
+            const postBudgetsBalance = hIncome - (plannedBudgetsNeed + hFixedOutBudget + hInstOutBudget);
+
+            if (offset === 1) m1Installments = refInstList;
+
+            horizon.push({
+                offset,
+                label: _formatMonthYearShort(ref.year, ref.month),
+                year: ref.year,
+                month: ref.month,
+                income: hIncome,
+                fixed: hFixedTotal,
+                instBudget: hInstBudget,
+                instOutBudget: hInstOutBudget,
+                totalInst: hTotalInst,
+                availForRoutine: hIncome - (hFixedTotal + hTotalInst),
+                postBudgetsBalance,
+                endingInstValue: hEndingInstValue
+            });
         }
 
-        detailedTxns.sort((a, b) => new Date(b.date) - new Date(a.date));
+        // 4. Dívida Total Parcelada Remanescente (de M+1 até a última parcela futura) — 1 passada O(N)
+        const m1Ref = _addMonthYear(year, month, 1);
+        const m1MonthStr = `${m1Ref.year}-${String(m1Ref.month + 1).padStart(2, '0')}`;
+        const monthlyBudgetCats = new Set(budgets.filter(b => b && b.type === 'mensal' && b.amount > 0).map(b => b.category));
 
-        // 3. Construção do Markdown Enriquecido
-        let md = `# Relatório Financeiro Analítico: ${String(month + 1).padStart(2, '0')}/${year}\n\n`;
-        md += `Aja como meu consultor financeiro sênior. Abaixo estão os dados do mês atual e o mapa preditivo de 6 meses para sua análise profunda.\n\n`;
-        
-        md += `## 1. DIAGNÓSTICO DO MÊS ATUAL\n`;
-        md += `- **Receitas Totais:** R$ ${totalIncome.toFixed(2)}\n`;
-        md += `- **Despesas Totais:** R$ ${totalExpense.toFixed(2)} (Fixas: R$ ${fixedExpense.toFixed(2)} | Variáveis: R$ ${variableExpense.toFixed(2)})\n`;
-        md += `- **Saldo Líquido:** R$ ${(totalIncome - totalExpense).toFixed(2)}\n`;
-        
-        const rigidityPct = totalIncome > 0 ? ((totalExpense / totalIncome) * 100).toFixed(1) : 0;
-        const imprevPct = totalIncome > 0 ? ((totalImprev / totalIncome) * 100).toFixed(1) : 0;
-        
-        md += `- **Índice de Engessamento (Despesas/Receita):** ${rigidityPct}%\n`;
-        md += `- **Total de Imprevistos:** R$ ${totalImprev.toFixed(2)} (Comprometendo ${imprevPct}% da receita)\n\n`;
+        let totalFutureDebt = 0;
+        let totalFutureDebtOut = 0;
+        let totalFutureDebtIn = 0;
+        const activePlans = new Set();
+        let lastPayoffYm = '';
 
-        md += `## 2. RADAR DE COMPROMETIMENTO E RISCO (PRÓXIMOS 6 MESES)\n`;
-        md += `Esta tabela projeta receitas recorrentes/projetadas, custos fixos, parcelamentos (variáveis) e parcelamentos de imprevistos.\n\n`;
-        md += `| Mês/Ano | Receita Prevista | Custos Fixos | Custos Variáveis | Imprevistos (Resíduo) | Saldo Previsto | % Engessamento |\n`;
-        md += `|:---:|:---:|:---:|:---:|:---:|:---:|:---:|\n`;
-        
-        futureMonths.forEach(fm => {
-            const mLabel = String(fm.month + 1).padStart(2, '0');
-            const fmExpense = fm.fixed + fm.variable;
-            const fmSaldo = fm.income - fmExpense;
-            const fmEngessamento = fm.income > 0 ? ((fmExpense / fm.income) * 100).toFixed(1) : 0;
-            
-            md += `| ${mLabel}/${fm.year} | R$ ${fm.income.toFixed(2)} | R$ ${fm.fixed.toFixed(2)} | R$ ${fm.variable.toFixed(2)} | R$ ${fm.imprev.toFixed(2)} | R$ ${fmSaldo.toFixed(2)} | ${fmEngessamento}% |\n`;
+        txns.forEach(t => {
+            if (!t || t.type !== 'despesa' || t.category === 'Sem Categoria' || typeof t.date !== 'string') return;
+            const ym = t.date.slice(0, 7);
+            const isFutureDebit = cycle.isCrossMonth && t.paymentMethod === 'debito' && t.date > cycle.endIso;
+            const isFutureOther = !(cycle.isCrossMonth && t.paymentMethod === 'debito') && ym >= m1MonthStr;
+            if (!isFutureDebit && !isFutureOther) return;
+            if (t.skippedDates && t.skippedDates.some(sd => sd.startsWith(ym))) return;
+
+            const info = _parseInstallment(t, siblingMap);
+            if (!info) return;
+
+            totalFutureDebt += t.amount;
+            if (monthlyBudgetCats.has(t.category)) totalFutureDebtIn += t.amount;
+            else totalFutureDebtOut += t.amount;
+
+            activePlans.add(info.planKey);
+
+            let effectiveYm = ym;
+            if (isFutureDebit) {
+                const [ty, tm, td] = t.date.split('-').map(Number);
+                if (td >= cycle.cycleStartDay) {
+                    const nextRef = _addMonthYear(ty, tm - 1, 1);
+                    effectiveYm = `${nextRef.year}-${String(nextRef.month + 1).padStart(2, '0')}`;
+                }
+            }
+            if (effectiveYm > lastPayoffYm) lastPayoffYm = effectiveYm;
         });
-        md += `\n`;
-        
-        md += `## 3. GASTOS POR CATEGORIA (MÊS ATUAL)\n`;
-        Object.entries(catTotals)
-            .sort((a, b) => b[1] - a[1])
-            .forEach(([cat, val]) => {
-                md += `- ${cat}: R$ ${val.toFixed(2)}\n`;
+
+        // 5. Saldos acumulados via SSOT
+        const saldoHoje = typeof window.calculateCumulativeBalanceUpTo === 'function'
+            ? window.calculateCumulativeBalanceUpTo(new Date())
+            : null;
+        const saldoFimMes = typeof window.calculateCumulativeBalanceUpTo === 'function'
+            ? window.calculateCumulativeBalanceUpTo(new Date(year, month + 1, 0, 23, 59, 59))
+            : null;
+
+        // 6. Serialização enxuta em 4 blocos usando Array Buffer
+        const lines = [];
+        const hojeBr = new Date().toLocaleDateString('pt-BR');
+        const syncText = ['debito', 'cartao1', 'cartao2']
+            .map(k => `${_paymentLabel(k)}: ${syncDates[k] ? _formatIsoShort(syncDates[k]) : 'Pendente'}`)
+            .join(' | ');
+
+        lines.push(`# Resumo Financeiro — ${monthLabel} (Ciclo ${cycle.label})`);
+        lines.push('');
+
+        if (includePrompt) {
+            lines.push(AI_PROMPT_TEMPLATE({ cycleLabel: cycle.label, daysLeft: cycle.daysLeft }));
+            lines.push('');
+        }
+
+        // CABEÇALHO COMPACTO DE CONTEXTO
+        const cycleStatusLabel = cycle.status === 'ativo'
+            ? `ATIVO (${cycle.elapsedDays}/${cycle.totalDays}d — ${cycle.elapsedPct.toFixed(0)}% | ${cycle.daysLeft}d até corte dia ${cycle.cutoffDay})`
+            : cycle.status.toUpperCase();
+        const rigidPct = totalIncome > 0 ? (((fixedExpense + installmentExpense) / totalIncome) * 100).toFixed(1) : '0.0';
+        const imprevPct = totalIncome > 0 ? ((totalImprev / totalIncome) * 100).toFixed(1) : '0.0';
+
+        lines.push(`- **Data:** ${hojeBr} | **Ciclo:** ${cycle.label} — ${cycleStatusLabel} | **Contas atualizadas até:** ${syncText}`);
+        if (saldoHoje !== null && saldoFimMes !== null) {
+            lines.push(`- **Saldos:** Hoje ${_fmt(saldoHoje)} | Projetado Fim de ${monthCode}: ${_fmt(saldoFimMes)}`);
+        }
+        lines.push(`- **Fluxo (${monthCode}):** Receita ${_fmt(totalIncome)} | Despesa ${_fmt(totalExpense)} (Fixos ${_fmt(fixedExpense)} • Parcelas ${_fmt(installmentExpense)} • Variáveis ${_fmt(variableExpense)}) | Engessamento Fixos+Parc.: ${rigidPct}% | Imprevistos: ${_fmt(totalImprev)} (${imprevPct}%)`);
+        lines.push(`- **Meios de Pgto no Ciclo:** CEF ${_fmt(methodTotals.cartao2)} | Passaí ${_fmt(methodTotals.cartao1)} | Débito/Pix ${_fmt(methodTotals.debito)}${methodTotals.other > 0 ? ` | Sem método ${_fmt(methodTotals.other)}` : ''}`);
+
+        if (cycle.isCrossMonth) {
+            const deltaText = (cycleBundle.prevDebitAdded > 0 || cycleBundle.currDebitDeferred > 0)
+                ? ` Diferença vs. mês civil do painel: +${_fmt(cycleBundle.prevDebitAdded)} (Débito ${cycle.startIso.slice(8, 10)}–fim do mês ant.) e -${_fmt(cycleBundle.currDebitDeferred)} (Débito pós-corte, alocado no próximo ciclo).`
+                : '';
+            lines.push(`- _Regime: Ciclo Financeiro (${cycle.label} — faturas de ${monthCode} + Débito/Pix na janela do ciclo; receitas por competência ${monthCode}).${deltaText}_`);
+        }
+        lines.push('');
+
+        // BLOCO 1 — ORÇAMENTOS EM DESTAQUE
+        lines.push(`## 1. ORÇAMENTOS EM DESTAQUE`);
+        if (pinnedList.length === 0) {
+            lines.push(`_Nenhum orçamento fixado em destaque._`);
+        } else {
+            lines.push(`| Categoria | Orçado | Gasto (Cartão / Déb) | Fixo+Parc. | Restante (R$/dia) | Status |`);
+            lines.push(`|---|---:|---|---:|---:|---|`);
+
+            const alerts = [];
+            pinnedList.forEach(cat => {
+                const b = activeBudgetMap.get(cat);
+                const limit = b ? b.amount : 0;
+                const ev = evaluateBudget(cat, limit);
+                const cardSum = ev.cs.byMethod.cartao2 + ev.cs.byMethod.cartao1;
+                const gastoCol = `${_fmt(ev.cs.total)} (${_fmt(cardSum)} / ${_fmt(ev.cs.byMethod.debito)})`;
+                const restCol = limit > 0
+                    ? (ev.remaining < 0
+                        ? `-${_fmt(Math.abs(ev.remaining))}`
+                        : `${_fmt(ev.remaining)}${ev.dailyAllowance !== null ? ` (${_fmt(ev.dailyAllowance)}/d)` : ''}`)
+                    : '—';
+
+                lines.push(`| **${_mdCell(cat)}** | ${limit > 0 ? _fmt(limit) : 'Sem Meta'} | ${gastoCol} | ${_fmt(ev.rigid)} | ${restCol} | **${ev.status}** |`);
+
+                if (ev.status.startsWith('ESTOURADO')) {
+                    alerts.push(`**${_mdCell(cat)}**: estouro de **${_fmt(Math.abs(ev.remaining))}** (${ev.pctTotal.toFixed(0)}% da meta).`);
+                } else if (ev.status.startsWith('RITMO ALTO')) {
+                    const safeDailyStr = ev.dailyAllowance !== null ? _fmt(ev.dailyAllowance) : _fmt(0);
+                    alerts.push(`**${_mdCell(cat)}**: gasto variável em **${ev.varPct.toFixed(0)}%** da verba variável (${_fmt(ev.variableBudget)}) com ${cycle.elapsedPct.toFixed(0)}% do ciclo decorrido; teto seguro restante: **${safeDailyStr}/dia**.`);
+                }
             });
-        
-        md += `\n## 4. LANÇAMENTOS DETALHADOS (MÊS ATUAL)\n`;
-        md += `| Data | Tipo | Descrição | Categoria | Valor | Pagamento |\n`;
-        md += `|---|---|---|---|---|---|\n`;
-        detailedTxns.forEach(t => {
-            md += `| ${t.date} | ${t.type} | ${t.desc} | ${t.category} | R$ ${t.amount.toFixed(2)} | ${t.method} |\n`;
+
+            if (alerts.length > 0) {
+                lines.push('');
+                alerts.forEach(a => lines.push(`- ⚠ ${a}`));
+            }
+        }
+        lines.push('');
+
+        // BLOCO 2 — DEMAIS ORÇAMENTOS, GASTOS FIXOS E FORA DE ORÇAMENTO
+        lines.push(`## 2. DEMAIS ORÇAMENTOS, GASTOS FIXOS E FORA DE ORÇAMENTO`);
+        const otherBudgets = Array.from(activeBudgetMap.values())
+            .filter(b => !pinnedList.includes(b.category))
+            .sort((a, b) => (a.amount - (catStats[a.category]?.total || 0)) - (b.amount - (catStats[b.category]?.total || 0)));
+
+        if (otherBudgets.length === 0) {
+            lines.push(`_Nenhum outro orçamento configurado além dos destaques._`);
+        } else {
+            lines.push(`| Categoria (Grupo) | Orçado | Gasto | Fixo+Parc. | Restante | Status |`);
+            lines.push(`|---|---:|---:|---:|---:|---|`);
+            otherBudgets.forEach(b => {
+                const ev = evaluateBudget(b.category, b.amount);
+                const restStr = ev.remaining < 0 ? `-${_fmt(Math.abs(ev.remaining))}` : _fmt(ev.remaining);
+                lines.push(`| ${_mdCell(b.category)} (${_mdCell(getGroupName(b.category))}) | ${_fmt(b.amount)} | ${_fmt(ev.cs.total)} | ${_fmt(ev.rigid)} | ${restStr} | ${ev.status} (${ev.pctTotal.toFixed(0)}%) |`);
+            });
+        }
+
+        // Totalizador geral de orçamentos (Destaques + Demais)
+        if (activeBudgetMap.size > 0) {
+            let sumBudget = 0, sumSpent = 0, sumOverrun = 0, sumRemaining = 0;
+            activeBudgetMap.forEach((b, cat) => {
+                const spent = catStats[cat]?.total || 0;
+                sumBudget += b.amount;
+                sumSpent += spent;
+                if (spent > b.amount) sumOverrun += (spent - b.amount);
+                else sumRemaining += (b.amount - spent);
+            });
+            lines.push('');
+            lines.push(`- **Totais Orçados (todos):** Meta ${_fmt(sumBudget)} | Comprometido ${_fmt(sumSpent)} | Estouros ${_fmt(sumOverrun)} | Restante p/ consumir no ciclo ${_fmt(sumRemaining)}`);
+        }
+
+        lines.push('');
+        lines.push(`**Gastos Fixos (Recorrentes) e Alocação:**`);
+        if (fixedItems.length === 0) {
+            lines.push(`- Nenhum gasto fixo recorrente neste ciclo.`);
+        } else {
+            fixedItems.sort((a, b) => b.amount - a.amount).forEach(t => {
+                const b = activeBudgetMap.get(t.category);
+                const alloc = b
+                    ? `Orç. ${_mdCell(t.category)} (${b.amount > 0 ? ((t.amount / b.amount) * 100).toFixed(0) : 0}% da meta)`
+                    : `⚠️ Fora de Orçamento`;
+                lines.push(`- ${_mdCell(t.desc)}: **${_fmt(t.amount)}** (${_paymentLabel(t.paymentMethod)}) → ${alloc}`);
+            });
+        }
+
+        if (outOfBudgetAvulsos.length > 0) {
+            const groupedOut = {};
+            outOfBudgetAvulsos.forEach(t => {
+                if (!groupedOut[t.category]) groupedOut[t.category] = { total: 0, count: 0 };
+                groupedOut[t.category].total += t.amount;
+                groupedOut[t.category].count += 1;
+            });
+            const outStr = Object.entries(groupedOut)
+                .sort((a, b) => b[1].total - a[1].total)
+                .map(([c, info]) => `${_mdCell(c)}: ${_fmt(info.total)} (${info.count}x)`)
+                .join(' | ');
+            lines.push(`- **Avulsos fora de orçamento no ciclo:** ${outStr}`);
+        }
+
+        if (uncategorizedItems.length > 0) {
+            const netUncat = uncategorizedItems.reduce((s, t) => s + (t.type === 'receita' ? t.amount : -t.amount), 0);
+            lines.push(`- _Nota: ${uncategorizedItems.length} item(ns) em "Sem Categoria" (líquido ${_fmt(netUncat)}), fora dos indicadores operacionais._`);
+        }
+        lines.push('');
+
+        // BLOCO 3 — ENDIVIDAMENTO POR PARCELAMENTOS (M+1..M+3 + DÍVIDA TOTAL)
+        lines.push(`## 3. ENDIVIDAMENTO POR COMPRAS PARCELADAS`);
+        const payoffLabel = lastPayoffYm ? `${lastPayoffYm.slice(5, 7)}/${lastPayoffYm.slice(0, 4)}` : '—';
+        lines.push(`- **Dívida Total Parcelada (a vencer de ${horizon[1].label} até ${payoffLabel}):** **${_fmt(totalFutureDebt)}** em ${activePlans.size} parcelamento(s) (No Orçamento: ${_fmt(totalFutureDebtIn)} | **Fora do Orçamento: ${_fmt(totalFutureDebtOut)}**)`);
+        lines.push('');
+        lines.push(`| Mês | Receita | Fixos | Parcelas (Orç. / Fora) | Disp. p/ Rotina | Saldo Pós-Orçamentos |`);
+        lines.push(`|:---:|---:|---:|---|---:|---:|`);
+        horizon.forEach(h => {
+            const mTag = h.offset === 0 ? `${h.label} (Atual)` : `${h.label} (M+${h.offset})`;
+            const instCol = `${_fmt(h.totalInst)} (${_fmt(h.instBudget)} / ${_fmt(h.instOutBudget)})`;
+            lines.push(`| ${mTag} | ${_fmt(h.income)} | ${_fmt(h.fixed)} | ${instCol} | ${_fmt(h.availForRoutine)} | ${h.postBudgetsBalance < 0 ? '**' : ''}${_fmt(h.postBudgetsBalance)}${h.postBudgetsBalance < 0 ? '**' : ''} |`);
+        });
+        lines.push('');
+
+        const m1Label = horizon[1].label;
+        const m2Label = horizon[2].label;
+        lines.push(`**Extrato das Parcelas de ${m1Label} (M+1):**`);
+        if (m1Installments.length === 0) {
+            lines.push(`_Nenhuma parcela prevista para ${m1Label}._`);
+        } else {
+            lines.push(`| Descrição | Parc. | Categoria | Enquadramento | Cartão | Valor / Término |`);
+            lines.push(`|---|:---:|---|---|---|---:|`);
+            m1Installments
+                .sort((a, b) => Number(a.hasBudget) - Number(b.hasBudget) || b.tx.amount - a.tx.amount)
+                .forEach(item => {
+                    const { tx, info, tag } = item;
+                    const pStr = (info.current && info.total) ? `${info.current}/${info.total}` : 'Parc.';
+                    let endStr = '';
+                    if (info.remainingAfter === 0) endStr = `encerra ${m1Label}`;
+                    else if (info.remainingAfter === 1) endStr = `até ${m2Label}`;
+                    else if (info.remainingAfter >= 2) {
+                        const endRef = _addMonthYear(horizon[1].year, horizon[1].month, info.remainingAfter);
+                        endStr = `até ${_formatMonthYearShort(endRef.year, endRef.month)}`;
+                    }
+                    const valTermCol = `${_fmt(tx.amount)}${endStr ? ` (${endStr})` : ''}`;
+                    lines.push(`| ${_mdCell(info.baseDesc)} | ${pStr} | ${_mdCell(tx.category)} | ${tag} | ${_paymentLabel(tx.paymentMethod)} | ${valTermCol} |`);
+                });
+            lines.push(`- **Alívio previsto:** encerram após ${m1Label}: **${_fmt(horizon[1].endingInstValue)}** | encerram após ${m2Label}: **${_fmt(horizon[2].endingInstValue)}**.`);
+        }
+        lines.push('');
+
+        // BLOCO 4 — CATEGORIAS ATIVAS NA PÁGINA
+        lines.push(`## 4. CATEGORIAS ATIVAS NA PÁGINA`);
+        const assignedCats = new Set();
+        const tagCat = (cat) => {
+            const tags = [];
+            if (pinnedList.includes(cat)) tags.push('★');
+            if (activeBudgetMap.has(cat)) tags.push('Orç');
+            if (catStats[cat] && catStats[cat].total > 0) tags.push('Ativa');
+            return tags.length > 0 ? `${_mdCell(cat)} [${tags.join(',')}]` : _mdCell(cat);
+        };
+
+        groups.forEach(g => {
+            const subs = g.subcategories
+                .filter(s => allCategories.includes(s))
+                .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+            if (subs.length > 0) {
+                subs.forEach(s => assignedCats.add(s));
+                lines.push(`- **${_mdCell(g.name)}:** ${subs.map(tagCat).join(' • ')}`);
+            }
         });
 
-        // 4. Download do arquivo
+        const ungroupedCats = allCategories
+            .filter(c => !assignedCats.has(c) && c !== 'Sem Categoria' && c !== 'A revisar')
+            .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+        if (ungroupedCats.length > 0) {
+            lines.push(`- **Outros:** ${ungroupedCats.map(tagCat).join(' • ')}`);
+        }
+
+        // BLOCO 5 OPCIONAL — EXTRATO COMPLETO DO CICLO
+        if (includeLedger) {
+            const ledgerTxns = cycleTxns
+                .filter(t => t.category !== 'Sem Categoria')
+                .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
+
+            lines.push('');
+            lines.push(`## 5. EXTRATO COMPLETO DO CICLO (${cycle.label})`);
+            lines.push(`| Data | Tipo | Descrição | Categoria | Natureza / Pgto | Valor |`);
+            lines.push(`|:---:|---|---|---|---|---:|`);
+            ledgerTxns.forEach(t => {
+                const nat = (t.isRecurring || t.isProjected)
+                    ? 'Fixo'
+                    : (_parseInstallment(t, siblingMap) ? 'Parcela' : 'Avulso');
+                lines.push(`| ${_formatIsoToBr(t.effectiveDate)} | ${t.type} | ${_mdCell(t.desc)} | ${_mdCell(t.category)} | ${nat} / ${_paymentLabel(t.paymentMethod)} | ${_fmt(t.amount)} |`);
+            });
+        }
+
+        return lines.join('\n');
+    }
+
+    async function exportAITxtReport(mode = 'download') {
+        const monthInput = document.getElementById('ai-export-month-input')?.value;
+        if (!monthInput) {
+            if (typeof showToast === 'function') showToast('Selecione um mês primeiro.');
+            return;
+        }
+
+        const [y, m] = monthInput.split('-');
+        const year = parseInt(y, 10);
+        const month = parseInt(m, 10) - 1;
+        const cycleStartDay = parseInt(document.getElementById('ai-export-cycle-start-day')?.value, 10) || 16;
+        const includePrompt = document.getElementById('ai-export-include-prompt')?.checked ?? true;
+        const includeLedger = document.getElementById('ai-export-include-ledger')?.checked ?? false;
+
+        const md = _buildAIMarkdownReport(year, month, { cycleStartDay, includePrompt, includeLedger });
+
+        if (mode === 'copy') {
+            try {
+                if (!navigator.clipboard || !navigator.clipboard.writeText) {
+                    throw new Error('clipboard_unavailable');
+                }
+                await navigator.clipboard.writeText(md);
+                document.getElementById('export-ai-dialog')?.close();
+                if (typeof showToast === 'function') {
+                    showToast('Resumo copiado! Cole direto na sua IA.');
+                }
+            } catch {
+                document.getElementById('export-ai-dialog')?.close();
+                const dlg = document.getElementById('copy-fallback-dialog');
+                const ta = document.getElementById('copy-fallback-textarea');
+                if (dlg && ta) {
+                    ta.value = md;
+                    dlg.showModal();
+                    ta.select();
+                }
+            }
+            return;
+        }
+
         const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = `Dados_IA_Evoluido_${year}_${String(month + 1).padStart(2, '0')}.md`;
+        link.href = url;
+        link.download = `Resumo_IA_${year}_${String(month + 1).padStart(2, '0')}.md`;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        
-        document.getElementById('export-ai-dialog').close();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        document.getElementById('export-ai-dialog')?.close();
+        if (typeof showToast === 'function') {
+            showToast('Arquivo Markdown baixado com sucesso!');
+        }
     }
 
     // ===================================================
@@ -1621,13 +2309,15 @@ const ReportsModule = (function () {
     }
 
     // API Pública
-    return { 
-        openBudgetDeviation, 
-        openFutureCommitment, 
-        openIncomeRigidity, 
+    return {
+        openBudgetDeviation,
+        openFutureCommitment,
+        openIncomeRigidity,
         openPaymentMethodReport,
         openImprevistosAlert,
         openCategoryExtract,
+        openAIExportDialog,
+        _updateAIExportPreview,
         exportPanelToPDF,
         exportImprevistosToPDF,
         exportAITxtReport,

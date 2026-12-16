@@ -369,6 +369,12 @@ const CategoryManager = (function () {
 
     async function copyRulesForAssistant() {
         const catsBlock = getAllCategoriesMarkdown();
+        const cycleStart = typeof window.getConfiguredCycleStartDay === 'function'
+            ? window.getConfiguredCycleStartDay()
+            : (window.DEFAULT_CYCLE_START_DAY || 16);
+        const cycleRuleLine = cycleStart === 1
+            ? `- **Dia de virada padrão**: dia **1** (ciclo civil — sem virada antecipada de mês), com controle manual na tela de prévia caso precise ajustar.`
+            : `- **Dia de virada padrão**: dia **${cycleStart}** (compras a partir do dia ${cycleStart} entram na fatura do mês seguinte; compras anteriores ficam na fatura do mês atual), com controle manual na tela de prévia caso precise ajustar.`;
         const mdText = `# Regras da minha página de orçamento
 
 ## 1. Categorias exatas da página (valores aceitos no campo \`categoria\` do JSON)
@@ -395,7 +401,7 @@ Resposta: A página lança parcela a parcela (\`Descrição (1/N)\`, \`(2/N)\`..
 Resposta: O Jarvis deve exportar sempre a **data real da compra** (\`AAAA-MM-DD\`, vinda do SMS). A página faz a conversão automática para despesas de cartão:
 - **CEF**: vence dia **25**.
 - **Passaí**: vence dia **24**.
-- **Dia de virada padrão**: dia **15** (compras a partir do dia 15 entram na fatura do mês seguinte; compras antes do dia 15 ficam na fatura do mês atual), com controle manual na tela de prévia caso precise ajustar.
+${cycleRuleLine}
 - **Débito e Receitas**: permanecem na data real.
 
 ## 6. Status usados
