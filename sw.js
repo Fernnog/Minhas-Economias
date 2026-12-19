@@ -1,6 +1,6 @@
 // === ARQUIVO: sw.js ===
 
-const CACHE_NAME = 'fin-cache-v5';
+const CACHE_NAME = 'fin-cache-v6';
 
 const ASSETS_TO_CACHE = [
     './',

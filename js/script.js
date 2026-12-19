@@ -1,28 +1,16 @@
 // === STATE MANAGEMENT ===
 let transactions = JSON.parse(localStorage.getItem('fin_transactions')) || [];
 
-/**
- * Retorna uma string YYYY-MM-DD com o dia de vencimento alvo (padrão 25 da CEF, ou 24 do Passaí),
- * mantendo intacta a regra de negócio de virada do mês (se hoje > 25, avança para o próximo mês).
- */
+// Estado enxuto do formulário (derivado do valor real do DOM, sem flags paralelas)
+let _lastAutoDate = null;
+let _returnToDraftForm = false;
+let _pendingDraftCategory = null;
+
 function getSmartDefaultDateString(methodKey = window.DEFAULT_PAYMENT_METHOD || 'cartao2') {
-    const config = (window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[methodKey]) || {};
-    const targetDay = config.defaultDueDay || 25;
-
-    const today = new Date();
-    let year = today.getFullYear();
-    let month = today.getMonth() + 1;
-    const day = today.getDate();
-
-    // Regra de mês original preservada integralmente
-    if (day > 25) {
-        month++;
-        if (month > 12) {
-            month = 1;
-            year++;
-        }
+    if (typeof window.resolveSuggestedDate === 'function') {
+        return window.resolveSuggestedDate(methodKey, { isAuto: true }) || window.getLocalIsoDate();
     }
-    return `${year}-${String(month).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+    return '';
 }
 
 /**
@@ -34,31 +22,65 @@ function isFormInEditMode() {
     return Boolean(transId || exceptionParent);
 }
 
-/**
- * Sincroniza apenas o dia (DD) do campo de data com o meio de pagamento selecionado,
- * preservando rigorosamente o ano e o mês (YYYY-MM) já presentes no input.
- * Executado APENAS durante a criação de um novo lançamento.
- */
+function _updateDateHint(methodValue) {
+    const hintEl = document.getElementById('trans-date-hint');
+    const dateInput = document.getElementById('trans-date');
+    if (!hintEl || !dateInput) return;
+
+    const isAuto = !isFormInEditMode() && Boolean(_lastAutoDate) && dateInput.value === _lastAutoDate;
+    const config = window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[methodValue];
+
+    if (!isAuto || !config) {
+        hintEl.textContent = '';
+        hintEl.classList.add('hidden');
+        return;
+    }
+
+    if (config.suggestToday) {
+        hintEl.textContent = 'Sugestão automática: hoje (Débito)';
+        hintEl.classList.remove('hidden');
+    } else if (config.defaultDueDay) {
+        hintEl.textContent = `Sugestão automática: vencimento ${config.label} (dia ${config.defaultDueDay})`;
+        hintEl.classList.remove('hidden');
+    } else {
+        hintEl.textContent = '';
+        hintEl.classList.add('hidden');
+    }
+}
+
+function _applySuggestedDate(dateInput, newDateValue, { flash = true } = {}) {
+    if (!dateInput || !newDateValue) return;
+    const changed = dateInput.value !== newDateValue;
+    dateInput.value = newDateValue;
+    _lastAutoDate = newDateValue;
+
+    if (flash && changed) {
+        dateInput.classList.remove('date-updated-flash');
+        void dateInput.offsetWidth; // Reflow síncrono apenas quando há mudança real via clique
+        dateInput.classList.add('date-updated-flash');
+    }
+}
+
 function syncDateWithPaymentMethod(methodValue) {
     if (isFormInEditMode()) return; // Trava crítica: nunca altera datas no modo de edição
 
     const dateInput = document.getElementById('trans-date');
-    const config = window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[methodValue];
-    if (!dateInput || !config || !config.defaultDueDay) return;
+    if (!dateInput || typeof window.resolveSuggestedDate !== 'function') return;
 
-    const targetDayStr = String(config.defaultDueDay).padStart(2, '0');
+    // Derivado diretamente do valor real do campo (sem estado paralelo)
+    const isAuto = !dateInput.value || dateInput.value === _lastAutoDate;
+    const suggested = window.resolveSuggestedDate(methodValue, { isAuto });
 
-    if (dateInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)) {
-        const [yearStr, monthStr, currentDayStr] = dateInput.value.split('-');
-        if (currentDayStr !== targetDayStr) {
-            dateInput.value = `${yearStr}-${monthStr}-${targetDayStr}`;
-            dateInput.classList.remove('date-updated-flash');
-            void dateInput.offsetWidth; // Reflow síncrono leve para reiniciar animação CSS
-            dateInput.classList.add('date-updated-flash');
-        }
-    } else {
-        dateInput.value = getSmartDefaultDateString(methodValue);
+    if (suggested) {
+        _applySuggestedDate(dateInput, suggested, { flash: true });
     }
+    _updateDateHint(methodValue);
+}
+
+function _clearDraftReturnState() {
+    _returnToDraftForm = false;
+    _pendingDraftCategory = null;
+    document.getElementById('btn-return-to-draft')?.classList.add('hidden');
 }
 
 /**
@@ -66,6 +88,7 @@ function syncDateWithPaymentMethod(methodValue) {
  */
 function resetTransactionForm() {
     const defaultMethod = window.DEFAULT_PAYMENT_METHOD || 'cartao2';
+    _clearDraftReturnState();
     if (form) form.reset();
     unlockRecurrenceField();
     setPaymentChip(defaultMethod);
@@ -82,12 +105,53 @@ function resetTransactionForm() {
     if (exDateEl) exDateEl.value = '';
     if (scopeContainer) scopeContainer.classList.add('hidden');
     if (btnSave) btnSave.innerText = 'Salvar Lançamento';
-    if (transDateInput) transDateInput.value = getSmartDefaultDateString(defaultMethod);
+
+    const initialDate = getSmartDefaultDateString(defaultMethod);
+    _applySuggestedDate(transDateInput, initialDate, { flash: false });
+    _updateDateHint(defaultMethod);
 }
 
-window.startNewTransaction = function() {
+window.startNewTransaction = function () {
+    // Se o usuário saiu temporariamente para criar uma subcategoria, retoma o rascunho em vez de apagá-lo
+    if (_returnToDraftForm) {
+        resumeTransactionDraft();
+        return;
+    }
     resetTransactionForm();
     showView('form');
+};
+
+window.openCategoryManagerFromForm = function () {
+    _returnToDraftForm = true;
+    showView('budget');
+
+    const panel = document.getElementById('category-manager-panel');
+    const returnBtn = document.getElementById('btn-return-to-draft');
+    const input = document.getElementById('new-category-input');
+
+    if (returnBtn) returnBtn.classList.remove('hidden');
+    if (panel) {
+        panel.open = true;
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (input) setTimeout(() => input.focus(), 200);
+};
+
+window.resumeTransactionDraft = function () {
+    const newCat = _pendingDraftCategory;
+    _clearDraftReturnState();
+    showView('form');
+
+    if (newCat && categorySelect && Array.from(categorySelect.options).some(o => o.value === newCat)) {
+        categorySelect.value = newCat;
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
+window.onSubcategoryCreated = function (categoryName) {
+    if (_returnToDraftForm) {
+        _pendingDraftCategory = categoryName;
+    }
 };
 let categories = JSON.parse(localStorage.getItem('fin_categories')) || ['Alimentação', 'Moradia', 'Transporte', 'Salário', 'Lazer'];
 let pinnedBudgets = JSON.parse(localStorage.getItem('fin_pinned_budgets')) || [];
@@ -238,7 +302,7 @@ window.cyclePaymentMethod = function() {
     toggleEl.style.transform = "scale(0.95)";
     setTimeout(() => toggleEl.style.transform = "", 100);
 
-    // Atualiza o dia (25 <-> 24) somente se for um novo lançamento
+    // Atualiza a data sugerida somente se for um novo lançamento com data automática
     syncDateWithPaymentMethod(nextValue);
 };
 
@@ -292,7 +356,6 @@ window.showToast = function(message) {
 // === DOM ELEMENTS ===
 const form = document.getElementById('transaction-form');
 const categorySelect = document.getElementById('trans-category');
-const categoryForm = document.getElementById('category-form');
 const recurrenceSelect = document.getElementById('trans-recurrence-type');
 const parcelasContainer = document.getElementById('parcelas-container');
 const amountInput = document.getElementById('trans-amount');
@@ -354,16 +417,14 @@ if (amountInput) {
 
 function populateCategoryGroups() {
     if (typeof CategoryGroups === 'undefined') return;
-    
+    const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? ''));
+
     const parents = CategoryGroups.getFixedParents();
-    const optionsHTML = '<option value="">— Sem vínculo (Outros) —</option>' + 
-        parents.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+    const optionsHTML = '<option value="">— Sem vínculo (Outros) —</option>' +
+        parents.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
 
     const selectPainel = document.getElementById('category-manager-parent');
-    const selectForm = document.getElementById('new-category-parent');
-    
     if (selectPainel) selectPainel.innerHTML = optionsHTML;
-    if (selectForm) selectForm.innerHTML = optionsHTML;
 }
 
 function init() {
@@ -390,7 +451,15 @@ function init() {
     if (headerDate) headerDate.innerText = new Date().toLocaleDateString('pt-BR');
     
     resetTransactionForm();
-    
+
+    // Listener apenas cosmético: oculta o micro-texto quando o usuário edita a data manualmente
+    const transDateInput = document.getElementById('trans-date');
+    if (transDateInput) {
+        const refreshHint = () => _updateDateHint(document.getElementById('trans-payment-method')?.value || '');
+        transDateInput.addEventListener('input', refreshHint);
+        transDateInput.addEventListener('change', refreshHint);
+    }
+
     populateCategoryGroups();
     
     // CategoryManager deve iniciar antes dos módulos que consomem 'categories'
@@ -437,6 +506,7 @@ function init() {
 }
 
 window.showDashboard = function() {
+    _clearDraftReturnState();
     managementView.classList.add('hidden');
     dashboardView.classList.remove('hidden');
     
@@ -451,6 +521,7 @@ window.showDashboard = function() {
  * Atualizado com animação CSS forçada via Reflow (Synchronous Layout).
  */
 function fastNavigateToDashboard() {
+    _clearDraftReturnState();
     const mgmtView = document.getElementById('management-view');
     const dashView = document.getElementById('dashboard-view');
     
@@ -481,6 +552,9 @@ window.showView = function(targetView) {
     }
 
     // 2. Transição Segura de Estado
+    if (targetView !== 'budget' && targetView !== 'form') {
+        _clearDraftReturnState();
+    }
     dashboardView.classList.add('hidden');
     managementView.classList.remove('hidden');
     
@@ -757,6 +831,7 @@ function _renderChartContent(mes, ano) {
 
 function updateCategorySelect() {
     if (!categorySelect) return;
+    const previousValue = categorySelect.value;
     categorySelect.innerHTML = '';
 
     const useGroups = typeof CategoryGroups !== 'undefined';
@@ -816,38 +891,12 @@ function updateCategorySelect() {
             categorySelect.appendChild(option);
         });
     }
-}
 
-categoryForm?.addEventListener('submit', function(e) {
-    e.preventDefault();
-    const newCatInput  = document.getElementById('new-category');
-    const parentSelect = document.getElementById('new-category-parent'); 
-    if (!newCatInput) return;
-    const newCatName = newCatInput.value.trim();
-    const parentId   = parentSelect ? parentSelect.value : '';
-    if (!newCatName) return;
-
-    if (typeof CategoryManager !== 'undefined') {
-        const success = CategoryManager.add(newCatName, parentId); 
-        if (success) {
-            newCatInput.value = '';
-            if (parentSelect) parentSelect.value = '';
-            newCatInput.placeholder = `✅ "${newCatName}" adicionada!`;
-            setTimeout(() => { newCatInput.placeholder = 'Ex: Aluguel, Remédios, Netflix...'; }, 2500);
-        }
-    } else {
-        if (categories.some(c => c.toLowerCase() === newCatName.toLowerCase())) {
-            alert(`A categoria "${newCatName}" já existe.`);
-            return;
-        }
-        categories.push(newCatName);
-        notifyCategoryChange();
-        newCatInput.value = '';
-        if (parentSelect) parentSelect.value = '';
-        newCatInput.placeholder = `✅ "${newCatName}" adicionada!`;
-        setTimeout(() => { newCatInput.placeholder = 'Ex: Aluguel, Remédios, Netflix...'; }, 2500);
+    // Restaura seleção anterior se ainda existir na lista (evita resetar rascunho em preenchimento)
+    if (previousValue && Array.from(categorySelect.options).some(o => o.value === previousValue)) {
+        categorySelect.value = previousValue;
     }
-});
+}
 
 function renderPinnedBudgets(gastosDoMes, mesAtual, anoAtual) {
     const container = document.getElementById('pinned-budgets-container');
@@ -1266,6 +1315,9 @@ window.editSingleProjected = function(id, date) {
     lockRecurrenceField('recorrente');
     
     setPaymentChip(parentTx.paymentMethod || '');
+    _lastAutoDate = null;
+    _clearDraftReturnState();
+    _updateDateHint('');
 
     const scopeContainer = document.getElementById('edit-scope-container');
     if (scopeContainer) scopeContainer.classList.remove('hidden');
@@ -1297,7 +1349,10 @@ window.editTransaction = function(id) {
     document.getElementById('trans-category').value = trans.category;
     document.getElementById('trans-date').value = trans.date;
     document.getElementById('trans-desc').value = trans.desc;
-    setPaymentChip(trans.paymentMethod || ''); 
+    setPaymentChip(trans.paymentMethod || '');
+    _lastAutoDate = null;
+    _clearDraftReturnState();
+    _updateDateHint('');
 
     const isInstallment = trans.id.includes('_');
     const scopeContainer = document.getElementById('edit-scope-container');

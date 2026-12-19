@@ -77,29 +77,33 @@ const CategoryManager = (function () {
 
     function add(name, parentId = '') {
         if (!name || !name.trim()) {
-            showToast('Digite um nome para a categoria.');
+            showToast('Digite um nome para a subcategoria.');
             return false;
         }
         const normalized = name.trim();
         if (categories.map(c => c.toLowerCase()).includes(normalized.toLowerCase())) {
-            showToast('Já existe uma categoria com esse nome.');
+            showToast('Já existe uma subcategoria com esse nome.');
             return false;
+        }
+
+        // Atualiza a hierarquia ANTES de _persist/_notifyAll para reflexo imediato nos selects e na lista
+        if (parentId && typeof CategoryGroups !== 'undefined') {
+            CategoryGroups.addSubcategory(parentId, normalized);
         }
 
         const newList = [...categories, normalized];
         _persist(newList);
 
-        // Salva a relação de subcategoria no grupo pai escolhido
-        if (parentId && typeof CategoryGroups !== 'undefined') {
-            CategoryGroups.addSubcategory(parentId, normalized);
-        }
-
-        // Sincroniza com a nuvem enviando o vínculo do pai
         if (typeof FirebaseModule !== 'undefined') {
             FirebaseModule.syncData('categories', { id: normalized, name: normalized, parentId: parentId });
         }
 
-        showToast(`Categoria "${normalized}" criada com sucesso!`);
+        // Hook desacoplado para pré-selecionar a subcategoria se houver rascunho de lançamento aberto
+        if (typeof window.onSubcategoryCreated === 'function') {
+            window.onSubcategoryCreated(normalized);
+        }
+
+        showToast(`Subcategoria "${normalized}" criada com sucesso!`);
         return true;
     }
 
@@ -111,61 +115,55 @@ const CategoryManager = (function () {
         const trimmed = newName.trim();
 
         if (PROTECTED.includes(originalName)) {
-            showToast(`A categoria "${originalName}" é protegida e não pode ser renomeada.`);
+            showToast(`A subcategoria "${originalName}" é protegida e não pode ser renomeada.`);
             return false;
         }
         if (
             trimmed.toLowerCase() !== originalName.toLowerCase() &&
             categories.map(c => c.toLowerCase()).includes(trimmed.toLowerCase())
         ) {
-            showToast('Já existe uma categoria com esse nome.');
+            showToast('Já existe uma subcategoria com esse nome.');
             return false;
         }
 
-        const newList = categories.map(c => (c === originalName ? trimmed : c));
-        _persist(newList);
-
-        // --- CORREÇÃO: Atualiza a hierarquia no módulo CategoryGroups ---
         if (typeof CategoryGroups !== 'undefined') {
-            // 1. Remove o nome antigo de qualquer grupo que ele estivesse
             CategoryGroups.removeSubcategory(originalName);
-            
-            // 2. Se o usuário escolheu um grupo, adiciona o novo nome a ele
             if (parentId) {
                 CategoryGroups.addSubcategory(parentId, trimmed);
             }
         }
 
-        // Nuvem: remove o antigo, cria o novo (agora com parentId)
+        const newList = categories.map(c => (c === originalName ? trimmed : c));
+        _persist(newList);
+
         if (typeof FirebaseModule !== 'undefined') {
             FirebaseModule.deleteData('categories', originalName);
             FirebaseModule.syncData('categories', { id: trimmed, name: trimmed, parentId: parentId });
         }
 
-        showToast(`Categoria salva com sucesso!`);
+        showToast('Subcategoria atualizada com sucesso!');
         return true;
     }
 
     function remove(name) {
         if (PROTECTED.includes(name)) {
-            showToast(`A categoria "${name}" é protegida e não pode ser excluída.`);
+            showToast(`A subcategoria "${name}" é protegida e não pode ser excluída.`);
             return;
         }
-        if (!confirm(`Excluir a categoria "${name}"?\n\nOs lançamentos existentes com esta categoria não serão afetados.`)) return;
+        if (!confirm(`Excluir a subcategoria "${name}"?\n\nOs lançamentos existentes com esta categoria não serão afetados.`)) return;
 
-        const newList = categories.filter(c => c !== name);
-        _persist(newList);
-
-        // Limpa a categoria excluída do seu grupo pai
         if (typeof CategoryGroups !== 'undefined') {
             CategoryGroups.removeSubcategory(name);
         }
+
+        const newList = categories.filter(c => c !== name);
+        _persist(newList);
 
         if (typeof FirebaseModule !== 'undefined') {
             FirebaseModule.deleteData('categories', name);
         }
 
-        showToast(`Categoria "${name}" excluída.`);
+        showToast(`Subcategoria "${name}" excluída.`);
     }
 
     // ----------------------------------------------------------
@@ -179,7 +177,7 @@ const CategoryManager = (function () {
         const hiddenField  = document.getElementById('category-edit-original');
         const parentSelect = document.getElementById('category-manager-parent');
 
-        if (input)        { input.value = ''; input.placeholder = 'Nome da categoria...'; }
+        if (input)        { input.value = ''; input.placeholder = 'Nova subcategoria (Ex: Aluguel, Remédios...)'; }
         if (btnSave)      { btnSave.textContent = 'Adicionar'; }
         if (btnCancel)    { btnCancel.classList.add('hidden'); }
         if (hiddenField)  { hiddenField.value = ''; }
@@ -236,6 +234,13 @@ const CategoryManager = (function () {
         ul.innerHTML = categories.map(cat => {
             const isProtected = PROTECTED.includes(cat);
             const safeCat = esc(cat);
+            const parentName = (!isProtected && typeof CategoryGroups !== 'undefined')
+                ? CategoryGroups.getParentOf(cat)?.name
+                : null;
+            const parentBadge = parentName
+                ? `<span class="cat-parent-badge">${esc(parentName)}</span>`
+                : '';
+
             return `
                 <li data-cat="${safeCat}">
                     <span class="cat-name">
@@ -245,18 +250,19 @@ const CategoryManager = (function () {
                             <line x1="7" y1="7" x2="7.01" y2="7"></line>
                         </svg>
                         ${safeCat}
+                        ${parentBadge}
                         ${isProtected ? '<span class="cat-protected-badge">protegida</span>' : ''}
                     </span>
                     <div class="cat-actions">
                         ${!isProtected ? `
-                        <button onclick="CategoryManager.startEdit(this.closest('li').dataset.cat)" title="Editar categoria e grupo">
+                        <button onclick="CategoryManager.startEdit(this.closest('li').dataset.cat)" title="Editar subcategoria e grupo">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
                                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
                             </svg>
                         </button>
-                        <button class="btn-delete" onclick="CategoryManager.remove(this.closest('li').dataset.cat)" title="Excluir categoria">
+                        <button class="btn-delete" onclick="CategoryManager.remove(this.closest('li').dataset.cat)" title="Excluir subcategoria">
                             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--danger)"
                                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <polyline points="3 6 5 6 21 6"></polyline>

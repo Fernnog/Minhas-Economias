@@ -20,7 +20,7 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
 
     <!-- Local: <head>, logo abaixo do link do style.css -->
-    <link rel="stylesheet" href="style.css?v=2.0.0">
+    <link rel="stylesheet" href="style.css?v=2.3.0">
     <link rel="stylesheet" href="reports.css?v=2.2.0">
     <!-- html2pdf removido: Sistema agora utiliza jsPDF nativo de ponta a ponta -->
     
@@ -164,7 +164,12 @@
                             </select>
                             <label>Valor (R$)</label>
                             <input type="text" id="trans-amount" inputmode="numeric" placeholder="0,00" required>
-                            <label>Categoria</label>
+                            <div class="category-label-row">
+                                <label for="trans-category">Categoria</label>
+                                <button type="button" class="btn-inline-link" onclick="openCategoryManagerFromForm()">
+                                    Gerenciar / Nova
+                                </button>
+                            </div>
                             <select id="trans-category" required></select>
 
                             <label>Meio de Pagamento</label>
@@ -181,8 +186,9 @@
                                 <span class="chip-toggle-label">CEF</span>
                             </div>
 
-                            <label>Data</label>
+                            <label for="trans-date">Data</label>
                             <input type="date" id="trans-date" required>
+                            <small id="trans-date-hint" class="date-auto-hint hidden" aria-live="polite"></small>
                             <label>Descrição</label>
                             <input type="text" id="trans-desc" required>
 
@@ -207,19 +213,6 @@
                             </div>
                             
                             <button type="submit" id="btn-save">Salvar Lançamento</button>
-                        </form>
-                    </div>
-
-                   <div class="card">
-                        <h3>Nova Subcategoria</h3>
-                        <form id="category-form">
-                            <label>Vinculada à Categoria Principal</label>
-                            <select id="new-category-parent">
-                                <option value="">— Sem vínculo (Outros) —</option>
-                                </select>
-                            <label>Nome da Subcategoria</label>
-                            <input type="text" id="new-category" placeholder="Ex: Aluguel, Remédios, Netflix..." required>
-                            <button type="submit">Adicionar Subcategoria</button>
                         </form>
                     </div>
                 </aside>
@@ -344,21 +337,27 @@
                                     <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
                                     <line x1="7" y1="7" x2="7.01" y2="7"></line>
                                 </svg>
-                                Configurar Categorias
+                                Configurar Categorias e Subcategorias
                             </span>
                             <svg class="chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                         </summary>
                         <div class="collapsible-content">
                             <div class="category-manager-body">
+                                <button type="button" id="btn-return-to-draft" class="btn-return-draft hidden" onclick="resumeTransactionDraft()">
+                                    ← Voltar ao lançamento em andamento
+                                </button>
+                                <p class="category-manager-hint">
+                                    Crie novas subcategorias vinculadas a um grupo principal, ou edite e exclua as existentes.
+                                </p>
                                 <div class="category-input-row">
                                     <input type="hidden" id="category-edit-original" value="" />
-                                    <select id="category-manager-parent" class="form-select-sm" required>
-                                        <option value="">— Selecione o Grupo Principal —</option>
-                                        </select>
+                                    <select id="category-manager-parent" class="form-select-sm" aria-label="Categoria Principal">
+                                        <option value="">— Sem vínculo (Outros) —</option>
+                                    </select>
                                     <input
                                         type="text"
                                         id="new-category-input"
-                                        placeholder="Nome da categoria..."
+                                        placeholder="Nova subcategoria (Ex: Aluguel, Remédios...)"
                                         autocomplete="off"
                                     />
                                     <button type="button" id="btn-save-category" class="btn-primary-sm">
@@ -848,15 +847,15 @@
    <script src="js/firebase-service.js"></script>
     
     <script src="js/toast-module.js"></script>
-    <script src="js/payment-config.js?v=2.2.0"></script>
+    <script src="js/payment-config.js?v=2.3.0"></script>
     <script src="js/category-groups.js"></script>
-    <script src="js/category-manager.js?v=2.2.0"></script>
+    <script src="js/category-manager.js?v=2.3.0"></script>
     
     <script src="js/budget.js"></script>
     <script src="js/extract.js"></script>
     <script src="js/reports.js?v=2.2.0"></script>
     <script src="js/budget-projector.js?v=2.2.0"></script>
     <script src="js/markdown-import.js?v=2.2.0"></script>
-    <script src="js/script.js"></script>
+    <script src="js/script.js?v=2.3.0"></script>
 </body>
 </html>

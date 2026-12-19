@@ -45,6 +45,7 @@ window.PAYMENT_CONFIG = {
         clsExtract: 'chip-debito',
         color: '#2563EB',
         defaultDueDay: null,
+        suggestToday: true,
         svg: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
               </svg>`
@@ -79,6 +80,16 @@ window.PAYMENT_CONFIG = {
                 <line x1="6" y1="15" x2="12" y2="15"></line>
               </svg>`
     }
+};
+
+/**
+ * Formata uma Date como string ISO local YYYY-MM-DD (imune a salto UTC após 21h BRT).
+ */
+window.getLocalIsoDate = function (date = new Date()) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
 };
 
 /**
@@ -126,7 +137,6 @@ window.getActiveCycleTargetMonth = function (referenceDate = new Date(), cycleSt
  */
 window.getFinancialCycleWindow = function (year, month, cycleStartDay = window.getConfiguredCycleStartDay(), referenceDate = new Date()) {
     const startDay = Math.max(1, Math.min(28, parseInt(cycleStartDay, 10) || window.DEFAULT_CYCLE_START_DAY));
-    const toIso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     const toShort = (dt) => `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
     const MS_PER_DAY = 86400000;
 
@@ -187,8 +197,8 @@ window.getFinancialCycleWindow = function (year, month, cycleStartDay = window.g
         prevMonth,
         startDate,
         endDate,
-        startIso: toIso(startDate),
-        endIso: toIso(endDate),
+        startIso: window.getLocalIsoDate(startDate),
+        endIso: window.getLocalIsoDate(endDate),
         label: `${toShort(startDate)} a ${toShort(endDate)}`,
         status,
         totalDays,
@@ -248,4 +258,39 @@ window.calculateInvoiceDate = function (rawIsoDate, paymentMethod, tipo = 'despe
     }
 
     return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(config.defaultDueDay).padStart(2, '0')}`;
+};
+
+/**
+ * Resolve a data sugerida para o formulário de criação conforme o meio de pagamento.
+ * - Retorna null se `!isAuto` (protege datas editadas manualmente pelo usuário)
+ *   ou se o método não possui regra própria (ex.: Sem método).
+ * - Débito (`suggestToday: true`): retorna a data local de hoje.
+ * - Cartões (`defaultDueDay`): preserva a regra atual do formulário (`day > 25` avança mês).
+ *   Nota: regra distinta de `calculateInvoiceDate` (que usa `cycleStartDay = 16` para importação).
+ */
+window.resolveSuggestedDate = function (methodKey, { isAuto = true, now = new Date() } = {}) {
+    if (!isAuto) return null;
+
+    const config = window.PAYMENT_CONFIG && window.PAYMENT_CONFIG[methodKey];
+    if (!config) return null;
+
+    if (config.suggestToday) {
+        return window.getLocalIsoDate(now);
+    }
+
+    if (!config.defaultDueDay) {
+        return null;
+    }
+
+    let year = now.getFullYear();
+    let month = now.getMonth() + 1;
+    if (now.getDate() > 25) {
+        month += 1;
+        if (month > 12) {
+            month = 1;
+            year += 1;
+        }
+    }
+
+    return `${year}-${String(month).padStart(2, '0')}-${String(config.defaultDueDay).padStart(2, '0')}`;
 };
